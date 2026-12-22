@@ -2,7 +2,7 @@
 
 An Android app that puts Sinhala captions on your videos, using your own free Gemini API key. Mixed Sinhala and English speech is written the way people write it, with English words in English letters.
 
-- 16 moving caption styles, including neon, with 9 Sinhala fonts. You can add your own font files.
+- 17 moving caption styles, including neon, with 9 Sinhala fonts. You can add your own font files.
 - Show 1 to 6 words at a time, and change colours, size, outline and animation.
 - Drag the caption anywhere on the video. A TikTok overlay shows what TikTok's buttons would cover.
 - Correct captions line by line, with Singlish typing.
