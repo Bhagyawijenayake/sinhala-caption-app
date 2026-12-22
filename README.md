@@ -6,7 +6,7 @@ This is the first test version. It checks three things on a real phone: how accu
 
 ## Install
 
-Open [download/sinhala-captions.apk](download/sinhala-captions.apk) on your phone and download it. Android asks you to allow the install because the app does not come from the Play Store. It needs Android 10 or newer.
+On your phone, [download the APK](https://github.com/Bhagyawijenayake/sinhala-caption-app/raw/main/download/sinhala-captions.apk) and open it. Android asks you to allow the install because the app does not come from the Play Store. It needs Android 10 or newer.
 
 ## How it works
 
