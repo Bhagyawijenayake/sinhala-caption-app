@@ -136,7 +136,10 @@ class VideoExporter(
             .setRequestedVideoEncoderSettings(VideoEncoderSettings.Builder().setBitrate(bitrate).build())
             .setEnableFallback(shortSide != null)
             .build()
-        val t = Transformer.Builder(context).setEncoderFactory(encoders).addListener(object : Transformer.Listener {
+        val t = Transformer.Builder(context).setEncoderFactory(encoders)
+            // Slow phones can need a while per frame at large sizes, so allow more than the usual 25 seconds.
+            .setMaxDelayBetweenMuxerSamplesMs(120_000)
+            .addListener(object : Transformer.Listener {
             override fun onCompleted(composition: Composition, exportResult: ExportResult) {
                 transformer = null
                 Thread {

@@ -104,7 +104,7 @@ class MainActivity : ComponentActivity() {
 
     // ---- Steps ----
 
-    private fun openVideo(uri: Uri) = work("Opening the video…") {
+    internal fun openVideo(uri: Uri) = work("Opening the video…") {
         val read = VideoInfo.read(this, uri)
         runOnUiThread {
             video = uri
@@ -274,7 +274,7 @@ class MainActivity : ComponentActivity() {
         for (i in 0 until lineList.childCount) lineList.getChildAt(i).findViewWithTag<View>("text").isEnabled = !busy
     }
 
-    private fun setCaptions(all: List<Caption>) {
+    internal fun setCaptions(all: List<Caption>) {
         captions = all.toMutableList()
         linesTitle.text = "3. Captions (${all.size} lines)"
         lineList.removeAllViews()
@@ -316,6 +316,7 @@ class MainActivity : ComponentActivity() {
         val setup = card(page, "1. Key and video")
         keyBox = input("Paste your free Gemini key").apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            typeface = Typeface.DEFAULT
             setText(prefs.getString("key", ""))
         }
         setup.addView(keyBox)

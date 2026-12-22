@@ -30,9 +30,12 @@ class PhoneTest {
     private fun save(b: Bitmap, name: String) =
         File(context.getExternalFilesDir(null), "$name.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 90, it) }
 
+    /** Drawing the view works on every emulator. The video picture itself stays blank in it. */
+    private fun picture(v: View) = Bitmap.createBitmap(v.width, v.height, Bitmap.Config.ARGB_8888).also { v.draw(Canvas(it)) }
+
     @Test fun readsTheSoundAt16kHz() {
         val samples = SpeechReader.read(context, clip)
-        assertEquals(4.0, samples.size / 16000.0, 0.15)
+        assertEquals(2.0, samples.size / 16000.0, 0.15)
         assertTrue("sound is not silent", samples.any { it > 1000 })
     }
 
@@ -56,7 +59,7 @@ class PhoneTest {
         val started = SystemClock.elapsedRealtime()
         tools.runOnMainSync {
             VideoExporter(context, {}, { u, i -> saved = u to i; done.countDown() }, { error = it; done.countDown() }).start(
-                clip, info, listOf(Caption(0, 2000, "අද උදේ ඉඳන්"), Caption(2000, 3500, "වෙච්ච video මං")), null,
+                clip, info, listOf(Caption(0, 1000, "අද උදේ ඉඳන්"), Caption(1000, 1800, "වෙච්ච video මං")), null,
             )
         }
         assertTrue("export finished in time", done.await(9, TimeUnit.MINUTES))
@@ -72,15 +75,26 @@ class PhoneTest {
         assertEquals(info.fps, out.fps, 1f)
     }
 
-    @Test fun screenOpens() {
+    @Test fun screenShowsTheVideoAndTheLines() {
         val intent = android.content.Intent(context, MainActivity::class.java).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-        val activity = tools.startActivitySync(intent)
-        tools.waitForIdleSync()
+        val activity = tools.startActivitySync(intent) as MainActivity
+        tools.runOnMainSync { activity.openVideo(clip) }
+        SystemClock.sleep(12_000)
         tools.runOnMainSync {
-            val v: View = activity.window.decorView
-            val b = Bitmap.createBitmap(v.width, v.height, Bitmap.Config.ARGB_8888)
-            v.draw(Canvas(b)); save(b, "screen")
+            activity.setCaptions(listOf(
+                Caption(0, 1000, "අද උදේ ඉඳන්"),
+                Caption(1000, 1800, "වෙච්ච වීඩියෝ මං", "වෙච්ච video මං", listOf("මං")),
+            ))
         }
+        SystemClock.sleep(8_000)
+        tools.runOnMainSync { save(picture(activity.window.decorView), "top") }
+        tools.runOnMainSync {
+            fun find(v: View): android.widget.ScrollView? = v as? android.widget.ScrollView
+                ?: (v as? android.view.ViewGroup)?.let { g -> (0 until g.childCount).firstNotNullOfOrNull { find(g.getChildAt(it)) } }
+            find(activity.window.decorView)!!.fullScroll(View.FOCUS_DOWN)
+        }
+        SystemClock.sleep(8_000)
+        tools.runOnMainSync { save(picture(activity.window.decorView), "bottom") }
         activity.finish()
     }
 }
