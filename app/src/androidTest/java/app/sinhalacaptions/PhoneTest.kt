@@ -3,12 +3,23 @@ package app.sinhalacaptions
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.Shader
 import android.net.Uri
 import android.os.SystemClock
 import android.view.View
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import app.sinhalacaptions.core.Caption
+import app.sinhalacaptions.core.Cue
+import app.sinhalacaptions.core.Motion
+import app.sinhalacaptions.core.Style
+import app.sinhalacaptions.core.Word
+import app.sinhalacaptions.core.Words
+import app.sinhalacaptions.ui.Tab
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
+import androidx.test.runner.lifecycle.Stage
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -39,15 +50,58 @@ class PhoneTest {
         assertTrue("sound is not silent", samples.any { it > 1000 })
     }
 
-    @Test fun drawsSinhalaAndHighlightsTheSpokenWord() {
-        val b = Bitmap.createBitmap(1080, 1920, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.rgb(60, 80, 110)) }
-        val painter = CaptionPainter(context)
-        listOf("අද උදේ ඉඳන්" to 1, "වෙච්ච video මං" to 1, "ශ්‍රී ලංකාවේ ක්‍රීඩා" to 0, "මේ film එකේ climax එක නම් පට්ට ලස්සනයි කියලා හිතෙනවා" to 2)
-            .forEachIndexed { i, (t, w) -> painter.draw(Canvas(b), Caption(0, 1, t), w, 1080, 1920, 300f + i * 400) }
-        save(b, "captions")
-        val px = IntArray(1080 * 1920).also { b.getPixels(it, 0, 1080, 0, 0, 1080, 1920) }
-        assertTrue(px.any { it == CaptionPainter.HIGHLIGHT })
-        assertTrue(px.any { it == Color.WHITE })
+    private val fonts by lazy { Fonts(context) }
+    private fun cue(text: String) = Words.split(text).mapIndexed { i, w -> Word(w, i * 500L, i * 500L + 500, 0) }.let { Cue(0, it, it.size * 500L) }
+
+    /** One picture of all styles and fonts, drawn by the same code as the preview and the export. */
+    @Test fun drawsEveryStyleAndFont() {
+        val w = 1080; val cell = 540; val high = 330; val rows = (Style.PRESETS.size + 1) / 2
+        val fontsTop = 150 + rows * high + 110
+        val b = Bitmap.createBitmap(w, fontsTop + 3 * 190 + 30, Bitmap.Config.ARGB_8888).apply { eraseColor(0xFF14100E.toInt()) }
+        val c = Canvas(b)
+        val label = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = fonts.typeface("GoogleSans"); color = 0xFFFFF3DC.toInt(); textSize = 54f }
+        c.drawText("Caption styles", 30f, 95f, label)
+        val card = Paint(Paint.ANTI_ALIAS_FLAG)
+        val painter = CaptionPainter(fonts)
+        Style.PRESETS.forEachIndexed { i, style ->
+            val x = i % 2 * cell + 15f; val y = 150f + i / 2 * high
+            card.shader = LinearGradient(x, y, x + cell, y + high, 0xFF3B4A52.toInt(), 0xFF6B5648.toInt(), Shader.TileMode.CLAMP)
+            c.drawRoundRect(x, y, x + cell - 30, y + high - 30, 28f, 28f, card)
+            val text = listOf("අද අපි ලස්සන video එකක් බලමු", "ලස්සන video එකක්", "පට්ට ලස්සනයි", "ලස්සන")[if (style.wordsPerCue == 1) 3 else if (style.wordsPerCue == 2) 2 else if (style.wordsPerCue == 3) 1 else 0]
+            val before = b.copy(Bitmap.Config.ARGB_8888, false)
+            c.save(); c.clipRect(x, y, x + cell - 30, y + high - 30); c.translate(x, y)
+            painter.draw(c, cue(text), if (style.wordsPerCue == 1) 400 else if (style.motion == Motion.TYPE) 1900 else 900, style.copy(position = 0.42f, size = style.size * if (style.wordsPerCue in 1..3) 1.8f else 1.45f), cell - 30, high - 30)
+            c.restore()
+            assertFalse("${style.preset} draws something", before.sameAs(b))
+            label.textSize = 30f
+            c.drawText(style.preset, x + 24, y + high - 55, label)
+        }
+        label.textSize = 54f
+        c.drawText("Sinhala fonts", 30f, fontsTop - 35f, label)
+        card.shader = null; card.color = 0xFF332A25.toInt()
+        Fonts.BUILT_IN.forEachIndexed { i, font ->
+            val x = i % 3 * 360 + 15f; val y = fontsTop + i / 3 * 190f
+            c.drawRoundRect(x, y, x + 330, y + 170, 28f, 28f, card)
+            val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = fonts.typeface(font.id); color = Color.WHITE; textSize = 62f; textAlign = Paint.Align.CENTER }
+            c.drawText("සිංහල අකුරු", x + 165, y + 85, p.apply { textSize *= minOf(1f, 290 / measureText("සිංහල අකුරු")) })
+            label.textSize = 28f
+            c.drawText(font.name, x + 165 - label.measureText(font.name) / 2, y + 140, label)
+        }
+        save(b, "styles")
+    }
+
+    /** The neon start and glow over a dark picture, moment by moment. */
+    @Test fun drawsTheNeonAnimation() {
+        val style = Style.PRESETS.first { it.preset == "Neon cyan" }.copy(position = 0.5f)
+        val b = Bitmap.createBitmap(1080, 6 * 260, Bitmap.Config.ARGB_8888).apply { eraseColor(0xFF2A1D22.toInt()) }
+        val painter = CaptionPainter(fonts)
+        listOf(30L, 100, 180, 250, 700, 1400).forEachIndexed { i, t ->
+            Canvas(b).apply { translate(0f, i * 260f); clipRect(0, 0, 1080, 260); painter.draw(this, cue("යාලුකම් පැත්තකින් තියන්න"), t, style.copy(size = 0.33f), 1080, 260) }
+        }
+        fun light(row: Int) = IntArray(1080 * 260).also { b.getPixels(it, 0, 1080, 0, row * 260, 1080, 260) }.sumOf { Color.green(it).toLong() }
+        assertTrue("it goes dark between flashes", light(1) < light(0) && light(1) < light(2))
+        assertTrue("the glow breathes", light(4) < light(5))
+        save(b, "neon")
     }
 
     @Test fun exportKeepsTheOriginalSizeLengthAndSound() {
@@ -58,8 +112,9 @@ class PhoneTest {
         var saved: Pair<Uri, VideoInfo>? = null
         val started = SystemClock.elapsedRealtime()
         tools.runOnMainSync {
-            VideoExporter(context, {}, { u, i -> saved = u to i; done.countDown() }, { error = it; done.countDown() }).start(
-                clip, info, listOf(Caption(0, 1000, "අද උදේ ඉඳන්"), Caption(1000, 1800, "වෙච්ච video මං")), null,
+            VideoExporter(context, fonts, {}, { u, i -> saved = u to i; done.countDown() }, { error = it; done.countDown() }).start(
+                clip, info, Words.group(Words.fromLines(listOf(Caption(0, 1000, "අද උදේ ඉඳන්"), Caption(1000, 1800, "වෙච්ච video මං"))), 3),
+                Style.PRESETS.first { it.preset == "Neon cyan" }.copy(position = 0.3f, across = 0.45f), null,
             )
         }
         assertTrue("export finished in time", done.await(9, TimeUnit.MINUTES))
@@ -69,50 +124,150 @@ class PhoneTest {
         context.contentResolver.openInputStream(uri)!!.use { i ->
             File(context.getExternalFilesDir(null), "export.mp4").outputStream().use { i.copyTo(it) }
         }
+        // The neon light must make the picture around the words brighter in its own colour, not darker.
+        val frame = android.media.MediaMetadataRetriever().run { setDataSource(context, uri); getFrameAtTime(1_500_000, android.media.MediaMetadataRetriever.OPTION_CLOSEST)!!.also { release() } }
+        val near = IntArray(500 * 130).also { frame.getPixels(it, 0, 500, 200, 500, 500, 130) }.count { Color.green(it) in 60..200 }
+        assertTrue("the glow is in the video ($near)", near > 11_000)
         context.contentResolver.delete(uri, null, null)
         assertEquals(info.width to info.height, out.width to out.height)
         assertEquals(info.durationMs.toDouble(), out.durationMs.toDouble(), 150.0)
         assertEquals(info.fps, out.fps, 1f)
     }
 
-    private fun open(): MainActivity = tools.startActivitySync(
-        android.content.Intent(context, MainActivity::class.java)
-            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK)
-    ) as MainActivity
+    /** The usual way to open a screen waits until nothing moves, which never happens with running caption samples. */
+    private fun open(): MainActivity {
+        context.startActivity(android.content.Intent(context, MainActivity::class.java)
+            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK))
+        var found: MainActivity? = null
+        waitFor("the app opens") {
+            tools.runOnMainSync {
+                found = ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED).filterIsInstance<MainActivity>().firstOrNull()
+            }
+            found != null
+        }
+        return found!!
+    }
 
-    private fun MainActivity.photo(name: String) = tools.runOnMainSync { save(picture(window.decorView), name) }
+    /** Waits for a few drawn frames first, because a slow emulator can be seconds behind. */
+    private fun MainActivity.photo(name: String) {
+        val frames = CountDownLatch(8)
+        tools.runOnMainSync {
+            android.view.Choreographer.getInstance().postFrameCallback(object : android.view.Choreographer.FrameCallback {
+                override fun doFrame(at: Long) { frames.countDown(); if (frames.count > 0) android.view.Choreographer.getInstance().postFrameCallback(this) }
+            })
+        }
+        assertTrue("the screen is drawn", frames.await(90, TimeUnit.SECONDS))
+        tools.runOnMainSync { save(picture(window.decorView), name) }
+    }
 
     private fun waitFor(what: String, seconds: Int = 90, ready: () -> Boolean) {
         val end = SystemClock.elapsedRealtime() + seconds * 1000
         while (!ready()) { assertTrue(what, SystemClock.elapsedRealtime() < end); SystemClock.sleep(500) }
     }
 
-    @Test fun walksThroughTheStepsAndKeepsTheWork() {
-        val settings = context.getSharedPreferences("settings", 0)
-        settings.edit().clear().commit()
-        File(context.filesDir, "draft.json").delete()
-        var a = open()
-        SystemClock.sleep(3_000); a.photo("1-key")
-        settings.edit().putString("key", "test").commit()
-        tools.runOnMainSync { a.show(Step.VIDEO) }
-        SystemClock.sleep(2_000); a.photo("2-start")
-        tools.runOnMainSync { a.openVideo(clip) }
-        waitFor("the video opens") { a.hasVideo }
-        SystemClock.sleep(6_000); a.photo("3-video")
-        tools.runOnMainSync { a.show(Step.WORDS) }
-        SystemClock.sleep(3_000); a.photo("4-words")
-        tools.runOnMainSync {
-            a.setCaptions(listOf(
-                Caption(0, 1000, "අද උදේ ඉඳන්"),
-                Caption(1000, 1800, "වෙච්ච වීඩියෝ මං", "වෙච්ච video මං", listOf("මං")),
-            ))
-            a.show(Step.EDIT); a.save(); a.finish()
-        }
-        a = open()
-        waitFor("the saved work comes back") { a.hasVideo }
-        SystemClock.sleep(6_000); a.photo("5-edit")
-        a.finish()
+    private fun prefs() = context.getSharedPreferences("settings", 0)
+    private fun ui(step: () -> Unit) = tools.runOnMainSync(step)
+    private val lines = listOf(Caption(0, 1000, "අද උදේ ඉඳන්"), Caption(1000, 1800, "වෙච්ච video මං", doubts = listOf("මං")))
+
+    /** Opens each screen, then goes away and starts again as if Android had closed the app. */
+    @Test fun showsEveryScreenAndComesBackToTheProject() {
+        val a = open()
+        val studio = a.studio
+        ui { if (studio.project != null) studio.leave(); studio.screen = Screen.KEY }
+        SystemClock.sleep(4_000); a.photo("1-key")
+        prefs().edit().putString("key", "test").commit()
+        ui { studio.delete(studio.projects.map { it.id }.toSet()); studio.screen = Screen.HOME }
+        SystemClock.sleep(3_000); a.photo("2-home-empty")
+        ui { studio.startNew(clip) }
+        waitFor("the video opens") { studio.screen == Screen.SETUP }
+        SystemClock.sleep(3_000); a.photo("3-setup")
+        ui { studio.openWith(clip, lines, "Film review"); studio.restyle { it.withPreset(Style.PRESETS[2]) }; studio.showTikTokGuide(true) }
+        SystemClock.sleep(6_000); a.photo("4-editor")
+        ui { studio.tab = Tab.TEXT }
+        a.photo("4-text")
+        ui { studio.tab = Tab.WORDS }
+        a.photo("4-words")
+        ui { studio.restyle { it.withPreset(Style.PRESETS[1]) } }
+        ui { studio.restyle { it.copy(position = 0.4f) }; studio.screen = Screen.NAMES }
+        SystemClock.sleep(3_000); a.photo("5-names")
+        val id = studio.project!!.id
+        ui { a.moveTaskToBack(true) }
+        waitFor("the work is saved") { prefs().getString("open", null) == id }
+        assertNotNull("the project stays open in the background", studio.project)
+        lateinit var fresh: Studio
+        ui { studio.saveNow(); fresh = Studio(context.applicationContext as android.app.Application) }
+        waitFor("a new start opens the same project") { fresh.project?.id == id && fresh.screen == Screen.NAMES }
+        assertEquals(0.4f, fresh.project!!.style.position)
+        ui { fresh.player.release(); studio.leave() }
+        assertNull(prefs().getString("open", null))
+        val b = open()
+        SystemClock.sleep(3_000); b.photo("6-home")
+        ui { studio.delete(setOf(id)) }
+        assertTrue(studio.projects.none { it.id == id })
+        assertTrue("the video itself is not touched", File(clip.path!!).exists())
     }
+
+    /** Google is busy at first. The person leaves the app, and the captions are made anyway. */
+    @Test fun waitsForGoogleAndMakesCaptionsInTheBackground() {
+        fun answer(text: String) = org.json.JSONObject().put("candidates", org.json.JSONArray().put(org.json.JSONObject().put("content",
+            org.json.JSONObject().put("parts", org.json.JSONArray().put(org.json.JSONObject().put("text", text)))))).toString()
+        val replies = java.util.concurrent.ConcurrentLinkedQueue(listOf(
+            503 to "{}", 503 to "{}",
+            200 to answer("""{"lines":[{"start":0.1,"end":1.6,"text":"මේ film එක පට්ට"}]}"""),
+            200 to answer("""{"topic":"A film","words":["Film"]}"""),
+        ))
+        val server = java.net.ServerSocket(0)
+        kotlin.concurrent.thread(isDaemon = true) {
+            while (true) runCatching {
+                server.accept().use { s ->
+                    val input = java.io.DataInputStream(s.getInputStream())
+                    var size = 0
+                    while (true) {
+                        @Suppress("DEPRECATION") val line = input.readLine().orEmpty()
+                        if (line.isEmpty()) break
+                        if (line.startsWith("Content-Length", true)) size = line.substringAfter(':').trim().toInt()
+                    }
+                    input.readFully(ByteArray(size))
+                    val (code, body) = replies.poll() ?: (400 to "{}")
+                    s.getOutputStream().apply { write("HTTP/1.0 $code X\r\nContent-Length: ${body.toByteArray().size}\r\n\r\n$body".toByteArray()); flush() }
+                }
+            }
+        }
+        prefs().edit().putString("key", "test").commit()
+        val a = open()
+        val studio = a.studio
+        ui { if (studio.project != null) studio.leave(); studio.geminiUrl = "http://127.0.0.1:${server.localPort}"; studio.startNew(clip) }
+        waitFor("the video opens") { studio.screen == Screen.SETUP }
+        ui { studio.makeCaptions() }
+        waitFor("the app says that Google is busy") { studio.stageNote.startsWith("Google is busy. Trying again by itself in") }
+        a.photo("3-busy")
+        ui { a.finishAndRemoveTask() }
+        waitFor("the captions are made", 180) { studio.screen == Screen.NAMES }
+        assertEquals("මේ film එක පට්ට", studio.project!!.words.joinToString(" ") { it.text })
+        assertEquals("A film", studio.project!!.topic)
+        waitFor("the service stops") { !service() }
+        ui { val id = studio.project!!.id; studio.geminiUrl = app.sinhalacaptions.core.Gemini.GOOGLE; studio.leave(); studio.delete(setOf(id)) }
+    }
+
+    /** Leaves the app during an export, and expects it to finish anyway. */
+    @Test fun exportGoesOnInTheBackground() {
+        prefs().edit().putString("key", "test").commit()
+        val a = open()
+        val studio = a.studio
+        ui { studio.openWith(clip, lines); studio.export(720) }
+        SystemClock.sleep(1_500)
+        ui { a.finishAndRemoveTask() }
+        waitFor("the service runs") { service() }
+        waitFor("the export finishes", 500) { studio.export !is Export.Running }
+        val done = studio.export as Export.Done
+        assertEquals(720, done.info.width)
+        context.contentResolver.delete(done.video, null, null)
+        waitFor("the service stops") { !service() }
+        ui { studio.closeExport(); studio.leave() }
+    }
+
+    @Suppress("DEPRECATION") private fun service() = context.getSystemService(android.app.ActivityManager::class.java)
+        .getRunningServices(20).any { it.service.className == WorkService::class.java.name && it.foreground }
 
     /** Serves a newer version from this phone and checks that it is downloaded and handed to Android. */
     @Test fun downloadsAnUpdateAndHandsItToAndroid() {

@@ -37,10 +37,53 @@ class CoreTest {
         assertEquals(5_000, placed[1].startMs); assertEquals(10_000, placed[1].endMs)
     }
 
-    @Test fun activeWordMovesThroughTheLine() {
-        val c = Caption(1000, 2000, "අද උදේ ඉඳන්")
-        assertEquals(listOf(0, 1, 2), listOf(1000L, 1500L, 1999L).map { Timing.activeWord(c, it) })
-        assertNull(Timing.at(listOf(c), 2000)); assertEquals(c, Timing.at(listOf(c), 1000))
+    private val spoken = Words.fromLines(listOf(
+        Caption(0, 2000, "අද උදේ ඉඳන් A/L"), Caption(2000, 3500, "result pass වෙච්ච", doubts = listOf("pass")), Caption(5000, 6000, "video මං"),
+    ))
+
+    @Test fun wordsShareTheTimeOfTheirLine() {
+        assertEquals(9, spoken.size)
+        assertEquals(0, spoken.first().startMs); assertEquals(2000, spoken[3].endMs); assertEquals(2000, spoken[4].startMs)
+        assertTrue(spoken.zipWithNext().all { (a, b) -> a.endMs <= b.startMs && a.startMs < a.endMs })
+        assertEquals(listOf("pass"), spoken.filter { it.unsure }.map { it.text })
+    }
+
+    @Test fun captionsRegroupByWordsAtATime() {
+        assertEquals(listOf(4, 3, 2), Words.group(spoken, Words.AUTO).map { it.words.size })
+        assertEquals(listOf(2, 2, 3, 2), Words.group(spoken, 3).map { it.words.size }, "seven words, a pause, then two")
+        assertEquals(List(9) { 1 }, Words.group(spoken, 1).map { it.words.size })
+        for (n in 0..6) {
+            val cues = Words.group(spoken, n)
+            assertEquals(spoken, cues.flatMap { it.words }); assertTrue(cues.zipWithNext().all { (a, b) -> a.endMs <= b.startMs })
+        }
+        val cues = Words.group(spoken, 3)
+        assertEquals(cues[1], Words.at(cues, cues[1].startMs)); assertNull(Words.at(cues, 4500)); assertNull(Words.at(cues, 6000))
+        assertEquals(2, cues[2].activeWord(cues[2].endMs - 1))
+    }
+
+    @Test fun editingChangesOnlyThatCaption() {
+        val cues = Words.group(spoken, 3)
+        val same = Words.edit(spoken, cues[2], "result fail වෙච්ච")
+        assertEquals("fail", same[5].text); assertFalse(same[5].unsure); assertEquals(spoken[5].startMs, same[5].startMs)
+        val longer = Words.edit(spoken, cues[1], "ඉඳන් මගේ A/L exam")
+        assertEquals(11, longer.size); assertEquals(spoken.last(), longer.last())
+        assertEquals(cues[1].startMs, longer[2].startMs); assertEquals(cues[1].words.last().endMs, longer[5].endMs)
+        assertEquals(7, Words.edit(spoken, cues[0], " ").size)
+        assertEquals(listOf("අද උදේ ඉඳන් A/L", "result pass වෙච්ච", "video මං"), Words.toLines(spoken).map { it.text })
+    }
+
+    @Test fun singlishBecomesSinhala() {
+        for ((typed, sinhala) in mapOf(
+            "ayubowan" to "ආයුබෝවන්", "mama" to "මම", "aayuboowan" to "ආයුබෝවන්", "krama" to "ක්\u200dරම", "vidhyaa" to "විද්\u200dයා",
+            "potha" to "පොත", "gaama" to "ගාම", "sangiithaya" to "සංගීතය", "mangala" to "මංගල", "Kaema" to "කැම", "A/L" to "A/L", "2026" to "2026", "අද" to "අද", "mama." to "මම.",
+            "rata" to "රට", "wathura" to "වතුර", "amma" to "අම්ම", "kaemathi" to "කැමති",
+        )) assertEquals(sinhala, Singlish.word(typed), typed)
+        assertEquals("මම අද", Singlish.text("mama ada"))
+    }
+
+    @Test fun projectsComeBackTheSame() {
+        val p = Project("1", "n", "content://v", 5, 6000, "h", "t", "a, b", true, spoken, Style.PRESETS[2].copy(across = 0.4f))
+        assertEquals(p, Project.fromJson(p.toJson()))
     }
 
     @Test fun splitsAtQuietMoment() {
@@ -84,10 +127,19 @@ class CoreTest {
         assertEquals(listOf(5_000L, 8_000L), waits)
     }
 
+    @Test fun keepsTryingWhileGoogleIsBusyThenSaysSo() = withServer(*Array(21) { 503 to "{}" }) { url, _ ->
+        val waits = mutableListOf<Long>()
+        val notes = mutableSetOf<String>()
+        val e = assertFailsWith<CaptionException> { Gemini("k", "m", url, { waits += it }, { notes += it }).findTopic("x", "") }
+        assertContains(e.message!!, "too busy")
+        assertEquals(setOf("Google is busy."), notes)
+        assertTrue(waits.sum() in 30 * 60_000L..45 * 60_000L)
+    }
+
     @Test fun explainsErrorsThatWaitingCannotFix() {
         for ((reply, words) in listOf(
             (400 to """{"error":{"details":[{"reason":"API_KEY_INVALID"}]}}""") to "not valid",
-            (429 to """{"quotaId":"GenerateRequestsPerDayPerProjectPerModel-FreeTier"}""") to "today's free limit",
+            (429 to """{"quotaId":"GenerateRequestsPerDayPerProjectPerModel-FreeTier"}""") to "free limit for this model is used up",
             (404 to "{}") to "not available", (200 to """{"promptFeedback":{"blockReason":"OTHER"}}""") to "did not answer",
         )) withServer(reply) { url, _ ->
             val e = assertFailsWith<CaptionException> { Gemini("k", "m", url, { fail("should not wait") }).findTopic("x", "") }

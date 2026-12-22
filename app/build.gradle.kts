@@ -3,6 +3,7 @@ import java.util.Properties
 plugins {
     id("com.android.application") 
     kotlin("android")
+    kotlin("plugin.compose")
 }
 
 val signing = Properties().apply {
@@ -16,12 +17,12 @@ android {
         applicationId = "app.sinhalacaptions"
         minSdk = 29
         targetSdk = 36
-        versionCode = 2
-        versionName = "0.2-test"
+        versionCode = 3
+        versionName = "0.3"
         buildConfigField("String", "UPDATE_URL", "\"${property("updateUrl")}\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
-    buildFeatures.buildConfig = true
+    buildFeatures { buildConfig = true; compose = true }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     if (signing.isNotEmpty()) signingConfigs.create("release") {
         storeFile = rootProject.file(signing.getProperty("file"))
@@ -30,7 +31,9 @@ android {
         keyPassword = signing.getProperty("password")
     }
     buildTypes.getByName("release") {
-        isMinifyEnabled = false
+        // Leaves unused library code out, which halves the download. Names stay readable in error reports.
+        isMinifyEnabled = true
+        proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         signingConfig = signingConfigs.findByName("release")
     }
 }
@@ -40,9 +43,12 @@ kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarg
 dependencies {
     val media3 = "1.8.0"
     implementation(project(":core"))
-    implementation("androidx.activity:activity-ktx:1.10.1")
+    implementation(platform("androidx.compose:compose-bom:2025.09.00"))
+    implementation("androidx.compose.material3:material3")
+    implementation("androidx.compose.material:material-icons-core")
+    implementation("androidx.activity:activity-compose:1.10.1")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.9.2")
     implementation("androidx.media3:media3-exoplayer:$media3")
-    implementation("androidx.media3:media3-ui:$media3")
     implementation("androidx.media3:media3-transformer:$media3")
     implementation("androidx.media3:media3-effect:$media3")
     androidTestImplementation("androidx.test:runner:1.6.2")

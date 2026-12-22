@@ -1,7 +1,7 @@
 {
-  "versionCode": 2,
-  "versionName": "0.2-test",
-  "notes": "Guided key setup, simpler steps, and updates inside the app.",
-  "apk": "sinhala-captions.apk?v=2",
-  "sha256": "e2fa29af54a249dd4549eb9382f61d79908d408ab35ebbbe6d5c467c4682f65c"
+  "versionCode": 3,
+  "versionName": "0.3",
+  "notes": "New look and name. 16 moving caption styles with neon, 9 Sinhala fonts, words at a time, drag captions, TikTok overlay, saved projects, and work that goes on in the background.",
+  "apk": "sinhala-captions.apk?v=3",
+  "sha256": "67c18eb08ca1ae0679b6646f831935d9fe631f7e34c70ab087552619d08d12ff"
 }

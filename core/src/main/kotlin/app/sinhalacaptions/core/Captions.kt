@@ -11,9 +11,7 @@ data class Caption(
     val heard: String,
     val text: String = heard,
     val doubts: List<String> = emptyList(),
-) {
-    val words: List<String> get() = text.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
-}
+)
 
 data class Topic(val summary: String, val words: List<String>)
 
@@ -39,28 +37,4 @@ object Timing {
             Caption(offsetMs + starts[i], offsetMs + max(starts[i], min(wanted, limit)), line.text.trim())
         }.filter { it.endMs > it.startMs }
     }
-
-    /** Index of the word being spoken, estimated from word lengths because Gemini only times lines. */
-    fun activeWord(caption: Caption, timeMs: Long): Int {
-        val words = caption.words
-        if (words.isEmpty()) return -1
-        val weights = words.map { spokenLength(it) }
-        val total = weights.sum().toDouble()
-        val progress = (timeMs - caption.startMs).toDouble() / max(1, caption.endMs - caption.startMs)
-        var sum = 0
-        weights.forEachIndexed { i, w ->
-            sum += w
-            if (progress < sum / total) return i
-        }
-        return words.lastIndex
-    }
-
-    /** Sinhala vowel signs are separate characters but not separate sounds, so they are not counted. */
-    private fun spokenLength(word: String): Int = 1 + word.count {
-        val type = Character.getType(it)
-        type != Character.NON_SPACING_MARK.toInt() && type != Character.COMBINING_SPACING_MARK.toInt() && it != '\u200d'
-    }
-
-    fun at(captions: List<Caption>, timeMs: Long): Caption? =
-        captions.firstOrNull { timeMs >= it.startMs && timeMs < it.endMs }
 }

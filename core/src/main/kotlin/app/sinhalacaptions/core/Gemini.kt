@@ -14,7 +14,7 @@ class CaptionException(message: String) : Exception(message)
 class Gemini(
     private val key: String,
     private val model: String,
-    private val baseUrl: String = "https://generativelanguage.googleapis.com/v1beta",
+    private val baseUrl: String = GOOGLE,
     private val sleep: (Long) -> Unit = { Thread.sleep(it) },
     private val onWait: (String) -> Unit = {},
 ) {
@@ -40,7 +40,7 @@ class Gemini(
         return lines.mapIndexed { i, line ->
             val text = fixed[i]?.optString("text")?.trim().orEmpty()
             // A line the check skipped was not confirmed, so it is marked for the person instead.
-            if (text.isEmpty()) line.copy(doubts = line.words)
+            if (text.isEmpty()) line.copy(doubts = Words.split(line.text))
             else line.copy(text = text, doubts = fixed.getValue(i).optJSONArray("doubts")?.strings().orEmpty())
         }
     }
@@ -99,7 +99,7 @@ class Gemini(
                 429 -> "Free limit reached for this minute"
                 else -> "Google is busy"
             }
-            onWait("$why. Trying again in ${(waitMs + 999) / 1000} seconds.")
+            onWait("$why.")
             sleep(waitMs)
         }
     }
@@ -107,18 +107,19 @@ class Gemini(
     private fun waitFor(code: Int, text: String, tries: Int): Long {
         if (code == 429) {
             if (text.contains("PerDay")) throw CaptionException(
-                "You have used today's free limit for $model. Choose another model, or try again tomorrow."
+                "Today's free limit for this model is used up. Waiting will not help today. Choose another model in Settings, or try again tomorrow."
             )
-            if (tries >= 6) throw CaptionException("The free limit is still reached. Please try again later.")
+            if (tries >= 10) throw CaptionException("The free limit is still reached. Please try again later.")
             val asked = Regex("\"retryDelay\"\\s*:\\s*\"([0-9.]+)s\"").find(text)?.groupValues?.get(1)?.toDoubleOrNull()
             return ((asked ?: 30.0) * 1000).toLong().coerceIn(1_000, 120_000) + 1_000
         }
         if (code == 0 || code >= 500) {
-            if (tries >= 5) throw CaptionException(
+            if (tries >= 20) throw CaptionException(
                 if (code == 0) "Could not reach Google. Check your internet connection."
                 else "Google is too busy right now. Please try again later."
             )
-            return minOf(60_000L, 5_000L shl tries)
+            // Short waits at first, then every two minutes, for about half an hour in all.
+            return minOf(120_000L, 5_000L shl minOf(tries, 5))
         }
         if (text.contains("API_KEY_INVALID")) throw CaptionException("This Gemini key is not valid. Please check it.")
         if (code == 404) throw CaptionException("The model $model is not available. Choose another model.")
@@ -146,6 +147,8 @@ class Gemini(
     }
 
     companion object {
+        const val GOOGLE = "https://generativelanguage.googleapis.com/v1beta"
+
         fun requestBody(prompt: String, wav: ByteArray?, schema: JSONObject): JSONObject {
             val parts = JSONArray()
             if (wav != null) parts.put(

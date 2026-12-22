@@ -30,7 +30,9 @@ import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
 import androidx.media3.transformer.VideoEncoderSettings
-import app.sinhalacaptions.core.Caption
+import app.sinhalacaptions.core.Cue
+import app.sinhalacaptions.core.Style
+import app.sinhalacaptions.core.Words
 import java.io.File
 import java.io.IOException
 import kotlin.math.max
@@ -66,43 +68,64 @@ data class VideoInfo(val width: Int, val height: Int, val fps: Float, val bitrat
     }
 }
 
-/** Supplies the caption picture for each video frame, redrawing only when the caption changes. */
+/** Supplies the caption picture for each video frame, redrawing only when it looks different from the last one. */
 @OptIn(UnstableApi::class)
-class CaptionOverlay(context: Context, private val captions: List<Caption>) : BitmapOverlay() {
-    private val painter = CaptionPainter(context)
+class CaptionOverlay(fonts: Fonts, private val cues: List<Cue>, private val style: Style) : BitmapOverlay() {
+    private val painter = CaptionPainter(fonts)
     private lateinit var video: Size
-    private var shown: CaptionFrame? = null
     private var bitmap: Bitmap? = null
-    // The strip is placed by its centre. This scale runs from 1 at the top to -1 at the bottom.
-    private val settings = StaticOverlaySettings.Builder()
-        .setBackgroundFrameAnchor(0f, 1f - 2f * CaptionPainter.POSITION)
-        .build()
+    private lateinit var plain: Bitmap
+    private lateinit var pixels: IntArray
+    private var shown: Any? = null
+    /** Only a strip around the caption is sent for each frame, which keeps 4K exports quick. */
+    private var top = 0
+    private var height = 0
+    private lateinit var place: OverlaySettings
 
     override fun configure(videoSize: Size) {
         super.configure(videoSize)
         video = videoSize
-        shown = null
         bitmap = null
+        val tallest = min(video.width, video.height) * style.size * 1.7f * 5
+        height = min(video.height, tallest.toInt() / 2 * 2)
+        top = (style.position * video.height - height / 2f).toInt().coerceIn(0, video.height - height)
+        // This scale runs from 1 at the top of the picture to -1 at the bottom.
+        place = StaticOverlaySettings.Builder()
+            .setBackgroundFrameAnchor(0f, 1f - 2f * (top + height / 2f) / video.height).build()
     }
+
+    override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings = place
 
     override fun getBitmap(presentationTimeUs: Long): Bitmap {
-        val frame = CaptionFrame.at(captions, presentationTimeUs / 1000)
-        bitmap?.let { if (frame == shown) return it }
-        val strip = Bitmap.createBitmap(video.width, max(2, (video.height * CaptionPainter.STRIP).toInt()), Bitmap.Config.ARGB_8888)
-        if (frame != null) {
-            painter.draw(Canvas(strip), frame.caption, frame.activeWord, video.width, video.height, strip.height / 2f)
+        val time = presentationTimeUs / 1000
+        val cue = Words.at(cues, time)
+        val look: Any? = when {
+            cue == null -> "empty"
+            CaptionPainter.moving(cue, time, style) -> null
+            else -> Triple(cue, cue.activeWord(time), CaptionPainter.glowLevel(cue, time, style))
         }
-        shown = frame
-        bitmap = strip
-        return strip
+        bitmap?.let { if (look != null && look == shown) return plain }
+        // One bitmap is reused. Drawing on it changes its generation, which tells the exporter to read it again.
+        val target = bitmap?.also { it.eraseColor(0) }
+            ?: Bitmap.createBitmap(video.width, height, Bitmap.Config.ARGB_8888).also {
+                bitmap = it
+                plain = Bitmap.createBitmap(video.width, height, Bitmap.Config.ARGB_8888).apply { isPremultiplied = false }
+                pixels = IntArray(video.width * height)
+            }
+        if (cue != null) painter.draw(Canvas(target).apply { translate(0f, -top.toFloat()) }, cue, time, style, video.width, video.height)
+        shown = look
+        // Android stores see-through colours already darkened, and the exporter darkens them again,
+        // which would turn a neon glow into a grey shadow. So it gets the plain colours instead.
+        target.getPixels(pixels, 0, video.width, 0, 0, video.width, height)
+        plain.setPixels(pixels, 0, video.width, 0, 0, video.width, height)
+        return plain
     }
-
-    override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings = settings
 }
 
 @OptIn(UnstableApi::class)
 class VideoExporter(
     private val context: Context,
+    private val fonts: Fonts,
     private val onProgress: (Int) -> Unit,
     private val onDone: (Uri, VideoInfo) -> Unit,
     private val onError: (String) -> Unit,
@@ -112,7 +135,7 @@ class VideoExporter(
     private val file = File(context.cacheDir, "export.mp4")
 
     /** [shortSide] is null to keep the original size. The size is only ever changed when the person picks one. */
-    fun start(video: Uri, info: VideoInfo, captions: List<Caption>, shortSide: Int?) {
+    fun start(video: Uri, info: VideoInfo, cues: List<Cue>, style: Style, shortSide: Int?) {
         file.delete()
         val effects = mutableListOf<Effect>()
         var bitrate = info.exportBitrate
@@ -122,7 +145,7 @@ class VideoExporter(
             effects += Presentation.createForWidthAndHeight(even(info.width), even(info.height), Presentation.LAYOUT_SCALE_TO_FIT)
             bitrate = info.copy(width = even(info.width), height = even(info.height), bitrate = 0).exportBitrate
         }
-        effects += OverlayEffect(listOf(CaptionOverlay(context, captions)))
+        effects += OverlayEffect(listOf(CaptionOverlay(fonts, cues, style)))
 
         val item = EditedMediaItem.Builder(MediaItem.fromUri(video)).setEffects(Effects(emptyList(), effects)).build()
         val composition = Composition.Builder(EditedMediaItemSequence.Builder(item).build())
@@ -178,9 +201,9 @@ class VideoExporter(
     private fun saveToGallery(): Uri {
         val resolver = context.contentResolver
         val values = ContentValues().apply {
-            put(MediaStore.Video.Media.DISPLAY_NAME, "captions-${System.currentTimeMillis()}.mp4")
+            put(MediaStore.Video.Media.DISPLAY_NAME, "akuru-${System.currentTimeMillis()}.mp4")
             put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-            put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/Sinhala Captions")
+            put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/Akuru")
             put(MediaStore.Video.Media.IS_PENDING, 1)
         }
         val uri = resolver.insert(MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values)

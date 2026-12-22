@@ -1,8 +1,13 @@
-# Sinhala Captions
+# Akuru (අකුරු)
 
-An Android app that adds Sinhala captions to a video, using your own free Gemini API key.
+An Android app that puts Sinhala captions on your videos, using your own free Gemini API key. Mixed Sinhala and English speech is written the way people write it, with English words in English letters.
 
-This is the first test version. It checks three things on a real phone: how accurate the captions are, how well they line up with the speech, and whether the exported video keeps the original quality.
+- 16 moving caption styles, including neon, with 9 Sinhala fonts. You can add your own font files.
+- Show 1 to 6 words at a time, and change colours, size, outline and animation.
+- Drag the caption anywhere on the video. A TikTok overlay shows what TikTok's buttons would cover.
+- Correct captions line by line, with Singlish typing.
+- Projects are saved on the phone. Work goes on while you use other apps.
+- Export at the original size, or smaller if you choose.
 
 ## Install
 
@@ -29,6 +34,8 @@ You need JDK 17 or newer and the Android SDK (platform 36).
 
 A release build is signed when `keystore.properties` exists in the project folder, with `file`, `alias` and `password`. The keystore is never committed.
 
+To publish an update, raise `versionCode` and `versionName` in `app/build.gradle.kts`, run `./publish.sh "What is new"`, then commit and push `download/`. Installed apps offer the new version when they are opened.
+
 ## Fonts
 
-Noto Sans Sinhala, under the [SIL Open Font License](app/src/main/assets/fonts/NotoSansSinhala-OFL.txt).
+All fonts are under the SIL Open Font License. Each licence is next to its font in [app/src/main/assets/fonts](app/src/main/assets/fonts): Noto Sans Sinhala, Noto Serif Sinhala, Google Sans (reduced to Latin and Sinhala letters), Gemunu Libre, Stick No Bills, Yaldevi, Hind Colombo, Abhaya Libre and Maname.

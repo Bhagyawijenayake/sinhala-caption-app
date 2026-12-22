@@ -1,80 +1,247 @@
 package app.sinhalacaptions
 
-import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BlurMaskFilter
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
-import android.graphics.Typeface
-import app.sinhalacaptions.core.Caption
-import app.sinhalacaptions.core.Timing
+import android.graphics.RectF
+import app.sinhalacaptions.core.Cue
+import app.sinhalacaptions.core.Highlight
+import app.sinhalacaptions.core.Motion
+import app.sinhalacaptions.core.Style
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.exp
+import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 
-/** Draws a caption. The preview and the exported video both use this, so they look the same. */
-class CaptionPainter(context: Context) {
-    private val fill = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
-        typeface = Typeface.createFromAsset(context.assets, "fonts/NotoSansSinhala.ttf")
-        fontVariationSettings = "'wght' 800"
-    }
-    private val outline = Paint(fill).apply {
-        fontVariationSettings = "'wght' 800"
+/**
+ * Draws one caption at one moment. The style gallery, the preview and the exported video all use this,
+ * so what the person sees while editing is what they get.
+ */
+class CaptionPainter(private val fonts: Fonts) {
+    private class Placed(val text: String, val left: Float, val baseline: Float, val width: Float)
+    private data class Key(val words: List<String>, val font: String, val size: Float, val outline: Float, val marker: Boolean, val width: Int, val height: Int)
+    private class Layout(val size: Float, val words: List<Placed>, val width: Float, val height: Float, val ascent: Float, val descent: Float)
+
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG)
+    private val edge = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
         style = Paint.Style.STROKE
         strokeJoin = Paint.Join.ROUND
-        color = Color.BLACK
+    }
+    private val glow = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val shape = Paint(Paint.ANTI_ALIAS_FLAG)
+    private var key: Key? = null
+    private var layout: Layout? = null
+    /** The neon light, blurred once per caption at a quarter of the size and then only made brighter or darker. */
+    private var light: Bitmap? = null
+    private var lightKey: Any? = null
+    private val lightPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+
+    /** Draws in a space of [width] by [height] pixels, the size of the video. Returns where the caption is. */
+    fun draw(canvas: Canvas, cue: Cue, timeMs: Long, style: Style, width: Int, height: Int): RectF {
+        val l = layoutFor(cue, style, width, height)
+        val pad = l.size * if (style.boxColor != 0) 0.42f else 0.16f
+        val halfW = l.width / 2 + pad
+        val halfH = l.height / 2 + pad * 0.7f
+        // Keep the whole caption inside the picture wherever it was dragged to.
+        val cx = (style.across * width).coerceIn(min(halfW, width / 2f), max(width - halfW, width / 2f))
+        val cy = (style.position * height).coerceIn(min(halfH, height / 2f), max(height - halfH, height / 2f))
+        val bounds = RectF(cx - halfW, cy - halfH, cx + halfW, cy + halfH)
+
+        val enter = ((timeMs - cue.startMs) / ENTER_MS.toFloat()).coerceIn(0f, 1f)
+        val eased = 1 - (1 - enter).pow(3)
+        var alpha = 1f
+        canvas.save()
+        when (style.motion) {
+            Motion.FADE -> alpha = eased
+            Motion.POP -> { alpha = min(1f, enter * 3); (0.72f + 0.28f * overshoot(enter)).let { canvas.scale(it, it, cx, cy) } }
+            Motion.RISE -> { alpha = eased; canvas.translate(0f, (1 - eased) * l.size * 0.9f) }
+            Motion.BOUNCE -> { alpha = min(1f, enter * 4); canvas.translate(0f, -(1 - spring(enter)) * l.size * 0.8f) }
+            Motion.FLICKER -> alpha = flicker(timeMs - cue.startMs)
+            Motion.NONE, Motion.TYPE -> Unit
+        }
+        canvas.translate(cx, cy)
+
+        if (style.boxColor != 0) {
+            shape.color = style.boxColor
+            shape.alpha = (Color.alpha(style.boxColor) * alpha).toInt()
+            val round = l.size * 0.3f
+            canvas.drawRoundRect(-halfW, -halfH, halfW, halfH, round, round, shape)
+        }
+
+        val active = cue.activeWord(timeMs)
+        val typeface = fonts.typeface(style.font)
+        for (paint in listOf(fill, edge, glow)) { paint.typeface = typeface; paint.textSize = l.size }
+        edge.strokeWidth = l.size * style.outline
+        if (style.glow > 0) {
+            val margin = l.size * GLOW_MARGIN
+            lightPaint.alpha = (255 * min(1f, style.glow) * alpha * glowLevel(cue, timeMs, style)).toInt()
+            canvas.drawBitmap(lightFor(l, style, if (style.motion == Motion.TYPE) active + 1 else l.words.size), null,
+                RectF(-l.width / 2 - margin, -l.height / 2 - margin, l.width / 2 + margin, l.height / 2 + margin), lightPaint)
+        }
+        l.words.forEachIndexed { i, word ->
+            if (style.motion == Motion.TYPE && i > active) return@forEachIndexed
+            val on = i == active && style.highlight != Highlight.NONE
+            // The highlight eases in over a moment instead of jumping from word to word.
+            val step = if (on) ((timeMs - cue.words[i].startMs) / WORD_MS.toFloat()).coerceIn(0f, 1f) else 0f
+            val rise = 1 - (1 - step).pow(3)
+            canvas.save()
+            if (on && style.highlight == Highlight.GROW) {
+                val grow = 1 + 0.16f * overshoot(step)
+                canvas.scale(grow, grow, word.left + word.width / 2, word.baseline + l.ascent / 3)
+            }
+            if (on && style.highlight == Highlight.MARKER) {
+                shape.color = style.highlightColor
+                shape.alpha = (255 * alpha * rise).toInt()
+                val x = l.size * 0.16f
+                val y = l.size * 0.02f
+                val grow = 0.85f + 0.15f * rise
+                val mid = word.left + word.width / 2
+                canvas.drawRoundRect(
+                    mid - (word.width / 2 + x) * grow, word.baseline + l.ascent - y, mid + (word.width / 2 + x) * grow,
+                    word.baseline + l.descent + y, l.size * 0.22f, l.size * 0.22f, shape,
+                )
+            }
+            if (on && style.highlight == Highlight.GLOW) {
+                glow.color = style.highlightColor
+                glow.alpha = (230 * alpha * rise).toInt()
+                glow.maskFilter = BlurMaskFilter(l.size * 0.22f, BlurMaskFilter.Blur.NORMAL)
+                repeat(2) { canvas.drawText(word.text, word.left, word.baseline, glow) }
+            }
+            if (style.shadow) {
+                glow.color = Color.BLACK
+                glow.alpha = (170 * alpha).toInt()
+                glow.maskFilter = BlurMaskFilter(l.size * 0.09f, BlurMaskFilter.Blur.NORMAL)
+                canvas.drawText(word.text, word.left, word.baseline + l.size * 0.04f, glow)
+            }
+            if (style.outline > 0) {
+                edge.color = style.outlineColor
+                edge.alpha = (255 * alpha).toInt()
+                canvas.drawText(word.text, word.left, word.baseline, edge)
+            }
+            val lit = when (style.highlight) {
+                Highlight.COLOR, Highlight.GROW -> mix(style.textColor, style.highlightColor, rise)
+                Highlight.MARKER -> mix(style.textColor, readableOn(style.highlightColor), rise)
+                Highlight.GLOW -> mix(style.textColor, mix(style.highlightColor, Color.WHITE, 0.55f), rise)
+                else -> style.textColor
+            }
+            text(canvas, word, if (on) lit else style.textColor, alpha)
+            if (style.highlight == Highlight.FILL && i <= active) {
+                val spoken = cue.words[i]
+                val part = ((timeMs - spoken.startMs).toFloat() / max(1L, spoken.endMs - spoken.startMs)).coerceIn(0f, 1f)
+                canvas.clipRect(word.left - l.size, -height.toFloat(), word.left + word.width * part, height.toFloat())
+                text(canvas, word, style.highlightColor, alpha)
+            }
+            canvas.restore()
+        }
+        canvas.restore()
+        return bounds
     }
 
-    /** Draws centred on [centerY] for a video that is [videoWidth] by [videoHeight]. */
-    fun draw(canvas: Canvas, caption: Caption, activeWord: Int, videoWidth: Int, videoHeight: Int, centerY: Float) {
-        val words = caption.words
-        if (words.isEmpty()) return
-        var size = min(videoWidth, videoHeight) * 0.068f
-        setSize(size)
-        val room = videoWidth * 0.88f
-        val widest = words.maxOf { fill.measureText(it) }
-        if (widest > room) { size *= room / widest; setSize(size) }
+    private fun lightFor(l: Layout, style: Style, count: Int): Bitmap {
+        val wanted = listOf(l, style.textColor, count)
+        light?.let { if (lightKey == wanted) return it }
+        val margin = l.size * GLOW_MARGIN
+        val made = Bitmap.createBitmap(max(1, ((l.width + 2 * margin) / 4).toInt()), max(1, ((l.height + 2 * margin) / 4).toInt()), Bitmap.Config.ARGB_8888)
+        val c = Canvas(made)
+        c.scale(made.width / (l.width + 2 * margin), made.height / (l.height + 2 * margin))
+        c.translate(l.width / 2 + margin, l.height / 2 + margin)
+        // A dark haze first, so the light also shows on bright videos. Then a wide glow and a tight, strong one.
+        for ((color, strength, blur) in listOf(Triple(Color.BLACK, 150, 0.5f), Triple(style.textColor, 200, 0.55f), Triple(style.textColor, 230, 0.26f), Triple(style.textColor, 170, 0.1f))) {
+            glow.color = color
+            glow.alpha = strength
+            glow.maskFilter = BlurMaskFilter(l.size * blur, BlurMaskFilter.Blur.NORMAL)
+            l.words.take(count).forEach { c.drawText(it.text, it.left, it.baseline, glow) }
+        }
+        light = made
+        lightKey = wanted
+        return made
+    }
 
-        val space = fill.measureText(" ")
+    private fun text(canvas: Canvas, word: Placed, color: Int, alpha: Float) {
+        fill.color = color
+        fill.alpha = (Color.alpha(color) * alpha).toInt()
+        canvas.drawText(word.text, word.left, word.baseline, fill)
+    }
+
+    /** Places the words around the middle of the caption, on as many rows as they need. */
+    private fun layoutFor(cue: Cue, style: Style, width: Int, height: Int): Layout {
+        val wanted = Key(cue.words.map { it.text }, style.font, style.size, style.outline, style.highlight == Highlight.MARKER, width, height)
+        layout?.let { if (key == wanted) return it }
+        fill.typeface = fonts.typeface(style.font)
+        var size = min(width, height) * style.size
+        fill.textSize = size
+        val room = width * 0.88f
+        val widest = wanted.words.maxOf { fill.measureText(it) }
+        if (widest > room) { size *= room / widest; fill.textSize = size }
+
+        // Some fonts have a very narrow space, which makes Sinhala words run together.
+        val space = maxOf(fill.measureText(" "), size * 0.24f).coerceAtMost(size * 0.36f) +
+            size * style.outline * 0.6f + if (wanted.marker) size * 0.12f else 0f
         val rows = mutableListOf(mutableListOf<Int>())
-        var width = 0f
-        words.forEachIndexed { i, word ->
-            val w = fill.measureText(word)
-            if (width > 0 && width + space + w > room) { rows += mutableListOf<Int>(); width = 0f }
-            width += if (width > 0) space + w else w
+        var used = 0f
+        val widths = wanted.words.map { fill.measureText(it) }
+        widths.forEachIndexed { i, w ->
+            if (used > 0 && used + space + w > room) { rows += mutableListOf<Int>(); used = 0f }
+            used += if (used > 0) space + w else w
             rows.last() += i
         }
-
-        val rowHeight = size * 1.45f
-        var baseline = centerY - rowHeight * rows.size / 2 + size * 1.05f
-        for (row in rows) {
-            var x = (videoWidth - row.sumOf { fill.measureText(words[it]).toDouble() }.toFloat() - space * (row.size - 1)) / 2
-            for (i in row) {
-                canvas.drawText(words[i], x, baseline, outline)
-                fill.color = if (i == activeWord) HIGHLIGHT else Color.WHITE
-                canvas.drawText(words[i], x, baseline, fill)
-                x += fill.measureText(words[i]) + space
-            }
-            baseline += rowHeight
+        // Real letter heights, because Sinhala signs reach further up and down than Latin letters.
+        val metrics = fill.fontMetrics
+        val ascent = max(metrics.ascent, -size * 1.15f)
+        val descent = min(metrics.descent, size * 0.42f)
+        val rowHeight = (descent - ascent) * 1.04f
+        val totalHeight = rowHeight * rows.size
+        val rowWidths = rows.map { row -> row.sumOf { widths[it].toDouble() }.toFloat() + space * (row.size - 1) }
+        val placed = rows.flatMapIndexed { r, row ->
+            var x = -rowWidths[r] / 2
+            row.map { i -> Placed(wanted.words[i], x, -totalHeight / 2 + rowHeight * r - ascent, widths[i]).also { x += widths[i] + space } }
         }
-    }
-
-    private fun setSize(size: Float) {
-        fill.textSize = size
-        outline.textSize = size
-        outline.strokeWidth = size * 0.16f
+        return Layout(size, placed, rowWidths.max(), totalHeight, ascent, descent).also { layout = it; key = wanted }
     }
 
     companion object {
-        val HIGHLIGHT = Color.rgb(255, 210, 63)
-        /** How far down the video the middle of the caption sits. */
-        const val POSITION = 0.76f
-        /** Height of the strip that holds the caption in the exported video. */
-        const val STRIP = 0.4f
-    }
-}
+        private const val ENTER_MS = 280
+        private const val WORD_MS = 130
+        private const val GLOW_MARGIN = 1.3f
 
-/** What is on screen at a moment. Two equal frames look the same, so they are drawn only once. */
-data class CaptionFrame(val caption: Caption, val activeWord: Int) {
-    companion object {
-        fun at(captions: List<Caption>, timeMs: Long) =
-            Timing.at(captions, timeMs)?.let { CaptionFrame(it, Timing.activeWord(it, timeMs)) }
+        /** Brightness while a neon sign starts: a few quick flashes, then steady. Times are in milliseconds. */
+        private fun flicker(ms: Long): Float = when {
+            ms < 60 -> 0.9f
+            ms < 130 -> 0.12f
+            ms < 210 -> 1f
+            ms < 280 -> 0.3f
+            ms < 330 -> 0.75f
+            ms < 370 -> 0.5f
+            else -> 1f
+        }
+
+        /** The neon light slowly breathes. It moves in small steps, so frames that look the same are not drawn again. */
+        fun glowLevel(cue: Cue, timeMs: Long, style: Style): Float {
+            if (style.glow <= 0 || style.motion != Motion.FLICKER) return 1f
+            val wave = (1 + cos((timeMs - cue.startMs) / 1400f * 2 * PI.toFloat())) / 2
+            return 0.62f + 0.38f * (wave * 12).toInt() / 12f
+        }
+
+        /** True while something in the caption is moving, so the next frame will look different. */
+        fun moving(cue: Cue, timeMs: Long, style: Style): Boolean {
+            if (style.highlight == Highlight.FILL) return true
+            if (style.motion == Motion.FLICKER && timeMs - cue.startMs <= 400) return true
+            if (style.motion != Motion.NONE && style.motion != Motion.TYPE && timeMs - cue.startMs <= ENTER_MS) return true
+            return style.highlight != Highlight.NONE && timeMs - cue.words[cue.activeWord(timeMs)].startMs <= WORD_MS
+        }
+
+        private fun overshoot(t: Float): Float { val u = t - 1; return 1 + 2.7f * u * u * u + 1.7f * u * u }
+        private fun spring(t: Float): Float = if (t >= 1) 1f else 1 - exp(-5 * t) * cos(t * 3.2f * PI.toFloat())
+
+        fun mix(a: Int, b: Int, t: Float): Int {
+            fun c(x: Int, y: Int) = (x + (y - x) * t).toInt()
+            return Color.argb(c(Color.alpha(a), Color.alpha(b)), c(Color.red(a), Color.red(b)), c(Color.green(a), Color.green(b)), c(Color.blue(a), Color.blue(b)))
+        }
+
+        fun readableOn(color: Int): Int = if (Color.luminance(color) > 0.4f) Color.rgb(20, 16, 14) else Color.WHITE
     }
 }
