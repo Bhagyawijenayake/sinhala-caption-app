@@ -45,6 +45,36 @@ class Gemini(
         }
     }
 
+    /** Asks Google whether the key works. This does not use up any of the free caption limit. */
+    fun checkKey() {
+        val (code, text) = try {
+            get("$baseUrl/models?pageSize=1")
+        } catch (e: IOException) {
+            throw CaptionException("Could not reach Google. Check your internet connection.")
+        }
+        if (code == 200) return
+        if (code >= 500 || code == 429) throw CaptionException("Google is busy. Please try again in a minute.")
+        if (code == 400 && text.contains("API_KEY_INVALID")) throw CaptionException(
+            "Google does not recognise this key. Copy the whole key again and paste it here."
+        )
+        val detail = runCatching { JSONObject(text).getJSONObject("error").getString("message") }.getOrDefault("")
+        throw CaptionException("Google did not accept this key ($code). $detail".trim())
+    }
+
+    private fun get(url: String): Pair<Int, String> {
+        val connection = URL(url).openConnection() as HttpURLConnection
+        try {
+            connection.connectTimeout = 20_000
+            connection.readTimeout = 20_000
+            connection.setRequestProperty("x-goog-api-key", key)
+            val code = connection.responseCode
+            val stream = if (code < 400) connection.inputStream else connection.errorStream
+            return code to (stream?.use { it.readBytes().decodeToString() } ?: "")
+        } finally {
+            connection.disconnect()
+        }
+    }
+
     private fun ask(prompt: String, wav: ByteArray?, schema: JSONObject): JSONObject {
         val body = requestBody(prompt, wav, schema).toString().toByteArray()
         var busyTries = 0

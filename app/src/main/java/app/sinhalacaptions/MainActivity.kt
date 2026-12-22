@@ -1,32 +1,33 @@
 package app.sinhalacaptions
 
 import android.app.AlertDialog
+import android.content.ClipboardManager
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
+import android.provider.Settings
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
-import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowInsets
 import android.view.WindowManager
-import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.ScrollView
-import android.widget.Spinner
 import android.widget.TextView
 import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
+import androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult
 import androidx.annotation.OptIn
 import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
@@ -36,49 +37,71 @@ import androidx.media3.ui.PlayerView
 import app.sinhalacaptions.core.Audio
 import app.sinhalacaptions.core.Caption
 import app.sinhalacaptions.core.CaptionException
+import app.sinhalacaptions.core.Draft
 import app.sinhalacaptions.core.Gemini
 import app.sinhalacaptions.core.Piece
+import app.sinhalacaptions.core.Release
 import app.sinhalacaptions.core.Timing
 import app.sinhalacaptions.core.Topic
+import app.sinhalacaptions.core.Updates
+import java.io.File
 import kotlin.math.min
+
+/** The steps, in order. Only one is shown at a time. */
+enum class Step { KEY, VIDEO, WORDS, EDIT }
 
 @OptIn(UnstableApi::class)
 class MainActivity : ComponentActivity() {
     private val prefs by lazy { getSharedPreferences("settings", MODE_PRIVATE) }
+    private val draftFile by lazy { File(filesDir, "draft.json") }
+    private val look by lazy { Look(this) }
     private lateinit var player: ExoPlayer
     private lateinit var preview: CaptionPreview
     private lateinit var playerView: PlayerView
+    private lateinit var pages: Map<Step, View>
+    private lateinit var scroll: ScrollView
+    private lateinit var backLink: TextView
     private lateinit var keyBox: EditText
-    private lateinit var modelBox: Spinner
     private lateinit var hintBox: EditText
     private lateinit var topicBox: EditText
     private lateinit var wordsBox: EditText
-    private lateinit var topicCard: LinearLayout
-    private lateinit var linesCard: LinearLayout
     private lateinit var lineList: LinearLayout
-    private lateinit var linesTitle: TextView
-    private lateinit var status: TextView
+    private lateinit var editNote: TextView
     private lateinit var pickButton: Button
-    private lateinit var listenButton: Button
-    private lateinit var checkButton: Button
-    private lateinit var exportButton: Button
+    private lateinit var status: TextView
+    private lateinit var progress: ProgressBar
     private lateinit var stopButton: Button
+    private lateinit var skipButton: Button
+    private lateinit var mainButton: Button
 
+    private var step = Step.VIDEO
+    private var typing = false
     private var video: Uri? = null
     private var info: VideoInfo? = null
     private var pcm: ShortArray? = null
-    /** Captions grouped by the piece of sound they came from, so each piece can be checked again. */
-    private var pieces: List<Pair<Piece, List<Caption>>> = emptyList()
+    private var pieces: List<Piece> = emptyList()
+    /** How many captions belong to each piece, so each piece can be checked against its own sound. */
+    private var counts: List<Int> = emptyList()
     private var captions: MutableList<Caption> = mutableListOf()
     private var worker: Thread? = null
     private var exporter: VideoExporter? = null
+    private var waitingUpdate: File? = null
+    internal val hasVideo get() = video != null
 
     private val picker = registerForActivityResult(PickVisualMedia()) { uri -> uri?.let(::openVideo) }
+    private val installPermission = registerForActivityResult(StartActivityForResult()) {
+        val file = waitingUpdate
+        if (file != null && packageManager.canRequestPackageInstalls()) install(file)
+        else say("The update needs that permission. You can try again from Settings.")
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         player = ExoPlayer.Builder(this).build()
         setContentView(buildScreen())
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() { if (!goBack()) finish() }
+        })
         val tick = object : Runnable {
             override fun run() {
                 if (isDestroyed) return
@@ -87,12 +110,15 @@ class MainActivity : ComponentActivity() {
             }
         }
         preview.post(tick)
-        refresh()
+        restore()
+        if (key().isEmpty()) show(Step.KEY)
+        checkForUpdate(asked = false)
     }
 
     override fun onStop() {
         super.onStop()
         player.pause()
+        save()
     }
 
     override fun onDestroy() {
@@ -102,68 +128,105 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
     }
 
-    // ---- Steps ----
+    // ---- Key ----
 
-    internal fun openVideo(uri: Uri) = work("Opening the video…") {
-        val read = VideoInfo.read(this, uri)
-        runOnUiThread {
-            video = uri
-            info = read
-            pcm = null
-            pieces = emptyList()
-            captions = mutableListOf()
-            topicBox.setText("")
-            wordsBox.setText("")
-            player.setMediaItem(MediaItem.fromUri(uri))
-            player.prepare()
-            say("Video: ${read.width} × ${read.height}, ${read.durationMs / 1000} seconds." +
-                if (read.hdr) " This is an HDR video. The export will use standard colours." else "")
+    private fun key() = prefs.getString("key", "").orEmpty()
+
+    private fun pasteKey() {
+        val clip = getSystemService(ClipboardManager::class.java).primaryClip
+        val text = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString()?.trim().orEmpty()
+        if (text.isEmpty()) return say("Nothing is copied yet. Copy your key on Google's page first.")
+        keyBox.setText(text)
+        saveKey()
+    }
+
+    private fun saveKey() {
+        val key = keyBox.text.toString().trim()
+        if (key.isEmpty()) return say("Paste your key first.")
+        if (key.any { it.isWhitespace() || it.code > 126 }) return say("That does not look like a key. Copy only the key and paste it again.")
+        work("Checking your key with Google…") {
+            Gemini(key, model()).checkKey()
+            runOnUiThread {
+                prefs.edit().putString("key", key).apply()
+                show(if (captions.isEmpty()) Step.VIDEO else Step.EDIT)
+                say("Your key works. Now choose a video.".takeIf { video == null } ?: "Your key works.")
+            }
         }
     }
 
-    private fun listen() {
+    // ---- Captions ----
+
+    private fun model() = MODELS[prefs.getInt("model", 0).coerceIn(MODELS.indices)].first
+    private fun gemini() = Gemini(key(), model(), onWait = ::say)
+
+    internal fun openVideo(uri: Uri) = work("Opening the video…") {
+        val read = VideoInfo.read(this, uri)
+        // Keeps access to this video after the app is closed, so the work can be continued later.
+        runCatching { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+        runOnUiThread {
+            pcm = null
+            pieces = emptyList()
+            counts = emptyList()
+            setCaptions(emptyList())
+            topicBox.setText("")
+            wordsBox.setText("")
+            play(uri, read)
+            say(if (read.hdr) "This is an HDR video. The export will use standard colours." else "")
+        }
+    }
+
+    private fun play(uri: Uri, read: VideoInfo) {
+        video = uri
+        info = read
+        player.setMediaItem(MediaItem.fromUri(uri))
+        player.prepare()
+        refresh()
+    }
+
+    private fun makeCaptions() {
         val uri = video ?: return
-        val gemini = gemini() ?: return
+        val gemini = gemini()
         val hint = hintBox.text.toString()
+        player.pause()
         work("Reading the sound…") {
             val sound = pcm ?: SpeechReader.read(this, uri)
             val parts = Audio.split(sound)
             val found = parts.mapIndexed { i, piece ->
-                say("Listening to part ${i + 1} of ${parts.size}…")
-                piece to Timing.place(gemini.listen(Audio.wav(sound, piece), hint), piece.offsetMs, piece.lengthMs)
+                say("Listening to the speech… part ${i + 1} of ${parts.size}")
+                Timing.place(gemini.listen(Audio.wav(sound, piece), hint), piece.offsetMs, piece.lengthMs)
             }
-            val all = found.flatMap { it.second }
+            val all = found.flatten()
             if (all.isEmpty()) throw CaptionException("No speech was found in this video.")
-            runOnUiThread { pcm = sound; pieces = found; setCaptions(all) }
+            runOnUiThread { pcm = sound; pieces = parts; counts = found.map { it.size }; setCaptions(all) }
             say("Finding the topic…")
             val topic = gemini.findTopic(all.joinToString("\n") { it.text }, hint)
             runOnUiThread {
                 topicBox.setText(topic.summary)
                 wordsBox.setText(topic.words.joinToString(", "))
+                show(Step.WORDS)
+                say("")
             }
-            say("First captions are ready. Look at the topic and word list, fix any names, then tap Check and fix.")
         }
     }
 
     private fun check() {
-        val sound = pcm ?: return
-        val gemini = gemini() ?: return
+        val uri = video ?: return
+        val gemini = gemini()
         val topic = Topic(
             topicBox.text.toString().trim(),
             wordsBox.text.split(',', '\n').map { it.trim() }.filter { it.isNotEmpty() },
         )
         // Use the lines as they are now, so corrections made by hand are what gets checked.
         var next = 0
-        val current = pieces.map { (piece, lines) -> piece to lines.map { captions[next++] } }
-        work("Checking…") {
-            val checked = current.mapIndexed { i, (piece, lines) ->
-                say("Checking part ${i + 1} of ${current.size}…")
-                piece to gemini.check(Audio.wav(sound, piece), lines, topic)
+        val current = counts.map { n -> captions.subList(next, next + n).toList().also { next += n } }
+        player.pause()
+        work("Checking the words…") {
+            val sound = pcm ?: SpeechReader.read(this, uri)
+            val all = current.flatMapIndexed { i, lines ->
+                say("Checking the words… part ${i + 1} of ${current.size}")
+                gemini.check(Audio.wav(sound, pieces[i]), lines, topic)
             }
-            val all = checked.flatMap { it.second }
-            runOnUiThread { pieces = checked; setCaptions(all) }
-            val changed = all.count { it.text != it.heard }
-            say("Checked. $changed of ${all.size} lines changed, and ${all.count { it.doubts.isNotEmpty() }} have words to look at. Fix anything that is wrong, then export.")
+            runOnUiThread { pcm = sound; setCaptions(all); show(Step.EDIT); say("") }
         }
     }
 
@@ -171,34 +234,33 @@ class MainActivity : ComponentActivity() {
         val uri = video ?: return
         val source = info ?: return
         player.pause()
-        val started = System.currentTimeMillis()
         exporter = VideoExporter(
             this,
-            onProgress = { say("Exporting… $it%. Keep the app open.") },
+            onProgress = { say("Making your video… $it%\nKeep the app open."); progress.isIndeterminate = false; progress.progress = it },
             onDone = { saved, result ->
                 exporter = null
                 refresh()
-                val seconds = (System.currentTimeMillis() - started) / 1000
-                say("Saved to your gallery in Movies / Sinhala Captions.\nOriginal: ${source.width} × ${source.height}. " +
-                    "Export: ${result.width} × ${result.height}. It took $seconds seconds.")
-                AlertDialog.Builder(this).setTitle("Your video is saved")
-                    .setPositiveButton("Play") { _, _ ->
-                        runCatching {
-                            startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(saved, "video/mp4")
-                                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
-                        }.onFailure { say("The video is saved, but no app could open it from here. Look in your gallery.") }
+                say("Saved in your gallery, in Movies / Sinhala Captions.")
+                AlertDialog.Builder(this).setTitle("Your video is ready")
+                    .setMessage("It is in your gallery at ${result.width} × ${result.height}. Your original was ${source.width} × ${source.height}.")
+                    .setPositiveButton("Share") { _, _ ->
+                        startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("video/mp4")
+                            .putExtra(Intent.EXTRA_STREAM, saved).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), null))
+                    }
+                    .setNeutralButton("Play") { _, _ ->
+                        openPage(Intent(Intent.ACTION_VIEW).setDataAndType(saved, "video/mp4").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
                     }
                     .setNegativeButton("Close", null).show()
             },
             onError = { message ->
                 exporter = null
                 refresh()
-                say("The export did not work. $message")
+                say("The video could not be made. $message")
                 if (shortSide == null) offerSmaller(source)
             },
         )
         refresh()
-        say("Exporting…")
+        say("Making your video…")
         runCatching { exporter?.start(uri, source, captions.toList(), shortSide) }.onFailure {
             exporter = null
             refresh()
@@ -215,24 +277,114 @@ class MainActivity : ComponentActivity() {
             .setNegativeButton("Cancel", null).show()
     }
 
-    // ---- Helpers ----
+    // ---- Updates ----
 
-    private fun gemini(): Gemini? {
-        val key = keyBox.text.toString().trim()
-        if (key.isEmpty()) {
-            say("Paste your free Gemini key first.")
-            keyBox.requestFocus()
-            return null
-        }
-        prefs.edit().putString("key", key).putInt("model", modelBox.selectedItemPosition).apply()
-        return Gemini(key, MODELS[modelBox.selectedItemPosition].first, onWait = ::say)
+    /** Runs quietly when the app opens. Problems are only mentioned when the person [asked]. */
+    internal fun checkForUpdate(asked: Boolean) {
+        if (asked) say("Looking for a new version…")
+        Thread {
+            val result = runCatching { Updates.newer(BuildConfig.UPDATE_URL, BuildConfig.VERSION_CODE) }
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                val release = result.getOrNull()
+                when {
+                    release != null -> { if (asked) say(""); offerUpdate(release) }
+                    asked -> say(result.exceptionOrNull()?.let { it.message ?: "The update check did not work." }
+                        ?: "You have the newest version (${BuildConfig.VERSION_NAME}).")
+                }
+            }
+        }.start()
     }
 
+    private fun offerUpdate(release: Release) {
+        AlertDialog.Builder(this).setTitle("Version ${release.name} is ready")
+            .setMessage((release.notes + "\n\nYour captions stay saved.").trim())
+            .setPositiveButton("Update") { _, _ -> download(release) }
+            .setNegativeButton("Later", null).show()
+    }
+
+    internal fun download(release: Release) = work("Downloading the update…") {
+        val file = File(cacheDir, "update.apk")
+        Updates.download(release, file) { say("Downloading the update… $it%") }
+        runOnUiThread { say(""); install(file) }
+    }
+
+    private fun install(file: File) {
+        waitingUpdate = file
+        if (!packageManager.canRequestPackageInstalls()) {
+            AlertDialog.Builder(this).setTitle("Allow updates once")
+                .setMessage("Android will open a settings page. Turn on \"Allow from this source\", then come back.")
+                .setPositiveButton("Open settings") { _, _ ->
+                    installPermission.launch(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
+                }
+                .setNegativeButton("Later", null).show()
+            return
+        }
+        save()
+        work("Starting the update…") {
+            Installer.install(this, file)
+            say("Tap Update when Android asks. Then open the app again.")
+        }
+    }
+
+    private fun openSettings() {
+        val model = MODELS[prefs.getInt("model", 0).coerceIn(MODELS.indices)].second
+        val items = arrayOf("Change my Gemini key", "Gemini model: $model", "Look for a new version")
+        AlertDialog.Builder(this).setTitle("Settings · version ${BuildConfig.VERSION_NAME}").setItems(items) { _, i ->
+            when (i) {
+                0 -> show(Step.KEY)
+                1 -> AlertDialog.Builder(this).setTitle("Gemini model")
+                    .setSingleChoiceItems(MODELS.map { it.second }.toTypedArray(), prefs.getInt("model", 0)) { d, m ->
+                        prefs.edit().putInt("model", m).apply()
+                        d.dismiss()
+                    }.show()
+                2 -> checkForUpdate(asked = true)
+            }
+        }.setNegativeButton("Close", null).show()
+    }
+
+    // ---- Saved work ----
+
+    internal fun save() {
+        val uri = video ?: return
+        val draft = Draft(uri.toString(), hintBox.text.toString(), topicBox.text.toString(), wordsBox.text.toString(),
+            pieces, counts, captions.toList())
+        runCatching { draftFile.writeText(draft.toJson()) }
+    }
+
+    private fun restore() {
+        val draft = runCatching { Draft.fromJson(draftFile.readText()) }.getOrNull() ?: return
+        val uri = Uri.parse(draft.video)
+        work("Opening your last video…") {
+            val read = runCatching { VideoInfo.read(this, uri) }.getOrNull()
+            if (read == null) {
+                draftFile.delete()
+                throw CaptionException("Your last video is no longer on this phone. Choose another one.")
+            }
+            runOnUiThread {
+                pieces = draft.pieces
+                counts = draft.counts
+                hintBox.setText(draft.hint)
+                topicBox.setText(draft.topic)
+                wordsBox.setText(draft.words)
+                setCaptions(draft.captions)
+                play(uri, read)
+                if (step != Step.KEY && captions.isNotEmpty()) show(Step.EDIT)
+                say("")
+            }
+        }
+    }
+
+    // ---- Running work ----
+
+    private fun busy() = worker != null || exporter != null
+
     private fun work(first: String, job: () -> Unit) {
-        if (worker != null || exporter != null) return
-        say(first)
-        worker = Thread {
+        if (exporter != null) return
+        val before = worker
+        val thread = Thread {
             val problem = try {
+                before?.join()
                 job()
                 null
             } catch (e: InterruptedException) {
@@ -242,93 +394,182 @@ class MainActivity : ComponentActivity() {
             } catch (e: Exception) {
                 "Something went wrong: ${e.message ?: e.javaClass.simpleName}"
             }
-            runOnUiThread {
-                worker = null
-                if (isDestroyed) return@runOnUiThread
-                if (problem != null) say(problem)
-                refresh()
-            }
-        }.also { it.start() }
+            val self = Thread.currentThread()
+            runOnUiThread { finished(self, problem) }
+        }
+        worker = thread
+        say(first)
+        refresh()
+        thread.start()
+    }
+
+    private fun finished(thread: Thread, problem: String?) {
+        // A newer job may already have started, such as the install that follows a download.
+        if (isDestroyed || worker !== thread) return
+        worker = null
+        if (problem != null) say(problem)
         refresh()
     }
 
     private fun stop() {
-        worker?.let { it.interrupt(); say("Stopping…") }
-        exporter?.let { it.cancel(); exporter = null; say("Export stopped."); refresh() }
+        worker?.let { say("Stopping…"); it.interrupt() }
+        exporter?.let { it.cancel(); exporter = null; say("Stopped."); refresh() }
     }
 
-    private fun say(text: String?) = runOnUiThread { status.text = text }
+    private fun say(text: String?) = runOnUiThread {
+        status.text = text
+        status.visibility = if (text.isNullOrEmpty()) View.GONE else View.VISIBLE
+    }
+
+    // ---- Screen ----
+
+    internal fun show(next: Step) {
+        step = next
+        if (next == Step.KEY) keyBox.setText(key())
+        say("")
+        refresh()
+        scroll.scrollTo(0, 0)
+    }
+
+    private fun goBack(): Boolean {
+        if (busy()) return true
+        when (step) {
+            Step.KEY -> if (key().isEmpty()) return false else show(if (captions.isEmpty()) Step.VIDEO else Step.EDIT)
+            Step.VIDEO -> return false
+            Step.WORDS -> show(Step.VIDEO)
+            Step.EDIT -> show(Step.WORDS)
+        }
+        return true
+    }
 
     private fun refresh() {
-        val busy = worker != null || exporter != null
+        val busy = busy()
         if (busy) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        pages.forEach { (s, page) -> page.visibility = if (s == step) View.VISIBLE else View.GONE }
+        backLink.visibility = if (step == Step.VIDEO || step == Step.KEY && key().isEmpty()) View.GONE else View.VISIBLE
+        // The video makes room for the keyboard while the person is typing.
+        playerView.visibility = if (step != Step.KEY && video != null && !typing) View.VISIBLE else View.GONE
+        pickButton.text = if (video == null) "Choose a video" else "Choose another video"
         pickButton.isEnabled = !busy
-        listenButton.isEnabled = !busy && video != null
-        checkButton.isEnabled = !busy && captions.isNotEmpty()
-        exportButton.isEnabled = !busy && captions.isNotEmpty()
+        progress.visibility = if (busy) View.VISIBLE else View.GONE
+        if (exporter == null) progress.isIndeterminate = true
         stopButton.visibility = if (busy) View.VISIBLE else View.GONE
-        playerView.visibility = if (video != null) View.VISIBLE else View.GONE
-        topicCard.visibility = if (captions.isNotEmpty()) View.VISIBLE else View.GONE
-        linesCard.visibility = if (captions.isNotEmpty()) View.VISIBLE else View.GONE
+        skipButton.visibility = if (step == Step.WORDS && !busy) View.VISIBLE else View.GONE
+        mainButton.visibility = if (busy || step == Step.VIDEO && video == null) View.GONE else View.VISIBLE
+        mainButton.text = when (step) {
+            Step.KEY -> "Check my key"
+            Step.VIDEO -> if (captions.isEmpty()) "Make captions" else "Make captions again"
+            Step.WORDS -> "Check and fix the captions"
+            Step.EDIT -> "Export video"
+        }
+        for (box in listOf(keyBox, hintBox, topicBox, wordsBox)) box.isEnabled = !busy
         for (i in 0 until lineList.childCount) lineList.getChildAt(i).findViewWithTag<View>("text").isEnabled = !busy
+    }
+
+    private fun mainAction() {
+        when (step) {
+            Step.KEY -> saveKey()
+            Step.VIDEO -> if (captions.isEmpty()) makeCaptions() else AlertDialog.Builder(this)
+                .setTitle("Make new captions?").setMessage("This replaces the captions you have now, with your corrections.")
+                .setPositiveButton("Replace") { _, _ -> makeCaptions() }.setNegativeButton("Keep mine") { _, _ -> show(Step.EDIT) }.show()
+            Step.WORDS -> check()
+            Step.EDIT -> export()
+        }
     }
 
     internal fun setCaptions(all: List<Caption>) {
         captions = all.toMutableList()
-        linesTitle.text = "3. Captions (${all.size} lines)"
+        val unsure = all.count { it.doubts.isNotEmpty() }
+        editNote.text = "Tap a time to hear that line, and tap the words to change them." +
+            if (unsure > 0) "\n$unsure of ${all.size} lines have words to look at, shown in orange." else ""
         lineList.removeAllViews()
-        all.forEachIndexed { i, _ -> lineList.addView(lineRow(i)) }
+        all.indices.forEach { lineList.addView(lineRow(it)) }
         refresh()
     }
 
     private fun lineRow(index: Int): View {
         val line = captions[index]
-        val row = column().apply { setPadding(0, dp(10), 0, dp(4)) }
+        val row = look.column().apply { setPadding(0, look.dp(8), 0, 0) }
         val time = "%d:%04.1f".format(line.startMs / 60_000, line.startMs % 60_000 / 1000.0)
-        row.addView(label("▶  $time").apply {
-            setPadding(0, dp(8), dp(24), dp(8))
-            setTextColor(TEAL)
-            contentDescription = "Play from $time"
-            setOnClickListener { player.seekTo(captions[index].startMs); player.play() }
-        })
-        row.addView(input("Caption", lines = 1).apply {
+        row.addView(look.link("▶  $time") { player.seekTo(captions[index].startMs); player.play() }
+            .apply { contentDescription = "Play from $time" })
+        row.addView(look.input("Caption").apply {
             tag = "text"
             setText(line.text)
+            (layoutParams as LinearLayout.LayoutParams).topMargin = 0
             addTextChangedListener(object : TextWatcher {
                 override fun afterTextChanged(s: Editable) { captions[index] = captions[index].copy(text = s.toString()) }
                 override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
                 override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
             })
         })
-        if (line.text != line.heard) row.addView(label("Before the check: ${line.heard}"))
-        if (line.doubts.isNotEmpty()) row.addView(label("Not sure about: ${line.doubts.joinToString(", ")}").apply { setTextColor(AMBER) })
+        if (line.doubts.isNotEmpty()) row.addView(look.text("Not sure about: ${line.doubts.joinToString(", ")}", look.amber, 15f))
+        if (line.text != line.heard) row.addView(look.text("Before the check: ${line.heard}", size = 14f))
         return row
     }
 
-    // ---- Screen ----
+    private fun openPage(intent: Intent) {
+        runCatching { startActivity(intent) }.onFailure { say("No app on this phone could open that.") }
+    }
 
-    private fun buildScreen(): View {
-        val page = column().apply { setPadding(dp(16), dp(12), dp(16), dp(32)) }
-        page.addView(title("Sinhala Captions", 24f))
-        page.addView(label("Test version. It checks accuracy, timing and video quality on your phone."))
+    private fun openWeb(url: String) = openPage(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
 
-        val setup = card(page, "1. Key and video")
-        keyBox = input("Paste your free Gemini key").apply {
+    private fun keyPage() = look.column().apply {
+        addView(look.title("Connect your free Gemini key"))
+        addView(look.text("Gemini is Google's AI. It listens to your video and writes the captions. You only do this once."))
+        addView(look.text("1.  Open Google's key page and sign in with your Google account.", look.ink, 17f).apply { setPadding(0, look.dp(20), 0, 0) })
+        addView(look.button("Open Google's key page", true) { openWeb("https://aistudio.google.com/apikey") }, look.wide())
+        addView(look.text("2.  Copy the key shown there. If there is none, tap Create API key first.", look.ink, 17f).apply { setPadding(0, look.dp(20), 0, 0) })
+        addView(look.text("3.  Come back to this app and paste it.", look.ink, 17f).apply { setPadding(0, look.dp(20), 0, 0) })
+        addView(look.button("Paste my key", true) { pasteKey() }, look.wide())
+        keyBox = look.input("Your key appears here").apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             typeface = Typeface.DEFAULT
-            setText(prefs.getString("key", ""))
         }
-        setup.addView(keyBox)
-        setup.addView(label("The key is saved only in this app and sent only to Google. On the free tier, Google may use your audio to improve its products."))
-        modelBox = Spinner(this).apply {
-            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, MODELS.map { it.second })
-            setSelection(prefs.getInt("model", 0).coerceIn(MODELS.indices))
-            contentDescription = "Gemini model"
+        addView(keyBox)
+        addView(look.text("The key is saved only on this phone and sent only to Google. Don't share it with anyone. On the free tier, Google may use the sound of your videos to improve its products.", size = 14f))
+        addView(look.link("Need help? Open Google's guide to keys") { openWeb("https://ai.google.dev/gemini-api/docs/api-key") })
+    }
+
+    private fun videoPage() = look.column().apply {
+        addView(look.title("1. Choose a video"))
+        addView(look.text("Pick a video where someone speaks Sinhala, up to 15 minutes long."))
+        pickButton = look.button("Choose a video", false) { picker.launch(PickVisualMediaRequest(PickVisualMedia.VideoOnly)) }
+        addView(pickButton, look.wide())
+        addView(look.text("What is it about? (optional)", look.ink).apply { setPadding(0, look.dp(18), 0, 0) })
+        hintBox = look.input("For example: a review of a Sinhala film, with the actors' names", lines = 2)
+        addView(hintBox)
+    }
+
+    private fun wordsPage() = look.column().apply {
+        addView(look.title("2. Check the names"))
+        addView(look.text("Fix names here first. The app uses them to correct the captions."))
+        addView(look.text("What the video is about", look.ink).apply { setPadding(0, look.dp(16), 0, 0) })
+        topicBox = look.input("Topic", lines = 2)
+        addView(topicBox)
+        addView(look.text("Names and special words, with commas between them", look.ink).apply { setPadding(0, look.dp(16), 0, 0) })
+        wordsBox = look.input("Names and words", lines = 3)
+        addView(wordsBox)
+    }
+
+    private fun editPage() = look.column().apply {
+        addView(look.title("3. Fix and export"))
+        editNote = look.text("")
+        addView(editNote)
+        lineList = look.column()
+        addView(lineList)
+    }
+
+    private fun buildScreen(): View {
+        val top = look.row().apply {
+            setPadding(look.dp(16), 0, look.dp(16), 0)
+            backLink = look.link("‹ Back") { goBack() }
+            addView(backLink, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginEnd = look.dp(16) })
+            addView(look.text("Sinhala Captions", look.ink, 17f).apply { setPadding(0, 0, 0, 0); typeface = Typeface.DEFAULT_BOLD },
+                LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            addView(look.link("Settings") { if (!busy()) openSettings() })
         }
-        setup.addView(modelBox, LinearLayout.LayoutParams(MATCH_PARENT, dp(48)))
-        pickButton = button("Choose a video", false) { picker.launch(PickVisualMediaRequest(PickVisualMedia.VideoOnly)) }
-        setup.addView(pickButton, wide())
 
         preview = CaptionPreview(this)
         playerView = PlayerView(this).apply {
@@ -336,52 +577,46 @@ class MainActivity : ComponentActivity() {
             resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
             setShowNextButton(false)
             setShowPreviousButton(false)
+            controllerAutoShow = false
             // Inside the content frame, the preview always has the same shape as the video.
             findViewById<AspectRatioFrameLayout>(androidx.media3.ui.R.id.exo_content_frame)
                 .addView(preview, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         }
-        setup.addView(playerView, LinearLayout.LayoutParams(MATCH_PARENT, dp(360)).apply { topMargin = dp(12) })
 
-        hintBox = input("Topic, names or special words (optional)", lines = 2)
-        setup.addView(hintBox)
-        listenButton = button("Make captions", true) { listen() }
-        setup.addView(listenButton, wide())
+        pages = linkedMapOf(Step.KEY to keyPage(), Step.VIDEO to videoPage(), Step.WORDS to wordsPage(), Step.EDIT to editPage())
+        val page = look.column().apply { setPadding(look.dp(16), look.dp(16), look.dp(16), look.dp(24)) }
+        pages.values.forEach { page.addView(it) }
+        scroll = ScrollView(this).apply { addView(page) }
 
-        topicCard = card(page, "2. Topic check")
-        topicCard.addView(label("What the video is about"))
-        topicBox = input("Topic", lines = 2)
-        topicCard.addView(topicBox)
-        topicCard.addView(label("Names and words, separated by commas"))
-        wordsBox = input("Names and words", lines = 3)
-        topicCard.addView(wordsBox)
-        checkButton = button("Check and fix", true) { check() }
-        topicCard.addView(checkButton, wide())
-
-        linesCard = card(page, "3. Captions")
-        linesTitle = linesCard.getChildAt(0) as TextView
-        exportButton = button("Export at original quality", true) { export() }
-        linesCard.addView(exportButton, wide())
-        lineList = column()
-        linesCard.addView(lineList)
-
-        val bar = LinearLayout(this).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(16), dp(10), dp(16), dp(10))
+        val bottom = look.column().apply {
+            setPadding(look.dp(16), look.dp(10), look.dp(16), look.dp(10))
             setBackgroundColor(Color.WHITE)
-            elevation = dp(8).toFloat()
+            elevation = look.dp(8).toFloat()
+            val line = look.row()
+            status = look.text("", look.ink, 15f).apply { setPadding(0, 0, look.dp(12), 0); accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
+            line.addView(status, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            stopButton = look.button("Stop", false) { stop() }
+            line.addView(stopButton)
+            addView(line)
+            progress = ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal)
+            addView(progress)
+            mainButton = look.button("", true) { mainAction() }
+            addView(mainButton, look.wide(8))
+            skipButton = look.button("Skip this and edit myself", false) { show(Step.EDIT) }
+            addView(skipButton, look.wide(8, 48))
         }
-        status = label("Paste your key and choose a short video to begin.").apply { setTextColor(INK); setTextIsSelectable(true) }
-        bar.addView(status, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-        stopButton = button("Stop", false) { stop() }
-        bar.addView(stopButton)
 
-        return column().apply {
-            addView(ScrollView(context).apply { addView(page) }, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
-            addView(bar, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        return look.column().apply {
+            addView(top)
+            addView(playerView, LinearLayout.LayoutParams(MATCH_PARENT, look.dp(250)))
+            addView(scroll, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+            addView(bottom)
             setOnApplyWindowInsetsListener { v, insets ->
                 if (android.os.Build.VERSION.SDK_INT >= 30) {
                     val i = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.ime() or WindowInsets.Type.displayCutout())
                     v.setPadding(i.left, i.top, i.right, i.bottom)
+                    val open = insets.isVisible(WindowInsets.Type.ime())
+                    if (open != typing) { typing = open; v.post { refresh() } }
                 } else {
                     @Suppress("DEPRECATION")
                     v.setPadding(insets.systemWindowInsetLeft, insets.systemWindowInsetTop, insets.systemWindowInsetRight, insets.systemWindowInsetBottom)
@@ -391,70 +626,12 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
-    private fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-    private fun wide() = LinearLayout.LayoutParams(MATCH_PARENT, dp(52)).apply { topMargin = dp(10) }
-
-    private fun box(fill: Int, stroke: Int = 0) = GradientDrawable().apply {
-        setColor(fill)
-        cornerRadius = dp(12).toFloat()
-        if (stroke != 0) setStroke(dp(1), stroke)
-    }
-
-    private fun card(page: LinearLayout, heading: String): LinearLayout = column().apply {
-        background = box(Color.WHITE, LINE)
-        setPadding(dp(16), dp(14), dp(16), dp(16))
-        addView(title(heading, 18f))
-        page.addView(this, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(14) })
-    }
-
-    private fun title(value: String, sp: Float) = TextView(this).apply {
-        text = value; textSize = sp; setTextColor(INK); typeface = Typeface.DEFAULT_BOLD
-    }
-
-    private fun label(value: String) = TextView(this).apply {
-        text = value; textSize = 14f; setTextColor(MUTED); setPadding(0, dp(6), 0, dp(2))
-    }
-
-    private fun input(hintText: String, lines: Int = 1) = EditText(this).apply {
-        hint = hintText
-        textSize = 16f
-        setTextColor(INK)
-        background = box(Color.WHITE, Color.rgb(148, 163, 158))
-        setPadding(dp(12), dp(12), dp(12), dp(12))
-        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-        minLines = lines
-        layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) }
-    }
-
-    private fun button(value: String, main: Boolean, action: () -> Unit) = Button(this).apply {
-        text = value
-        isAllCaps = false
-        textSize = 16f
-        stateListAnimator = null
-        val on = android.content.res.ColorStateList(
-            arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()),
-            if (main) intArrayOf(Color.rgb(222, 228, 225), TEAL) else intArrayOf(Color.rgb(240, 243, 241), Color.rgb(222, 240, 236)),
-        )
-        background = box(Color.WHITE).apply { color = on }
-        setTextColor(android.content.res.ColorStateList(
-            arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()),
-            intArrayOf(Color.rgb(100, 112, 107), if (main) Color.WHITE else TEAL),
-        ))
-        setOnClickListener { action() }
-    }
-
     companion object {
         /** Models with a free tier. Each has its own free limit, so switching helps when one runs out. */
         val MODELS = listOf(
-            "gemini-3.8-flash" to "Gemini 3.8 Flash (best first choice)",
-            "gemini-3.6-flash" to "Gemini 3.6 Flash",
-            "gemini-3.5-flash-lite" to "Gemini 3.5 Flash-Lite (faster)",
+            "gemini-3.8-flash" to "3.8 Flash (best first choice)",
+            "gemini-3.6-flash" to "3.6 Flash",
+            "gemini-3.5-flash-lite" to "3.5 Flash-Lite (faster)",
         )
-        private val INK = Color.rgb(24, 38, 34)
-        private val MUTED = Color.rgb(84, 99, 93)
-        private val LINE = Color.rgb(222, 228, 225)
-        private val TEAL = Color.rgb(15, 118, 110)
-        private val AMBER = Color.rgb(154, 82, 0)
     }
 }

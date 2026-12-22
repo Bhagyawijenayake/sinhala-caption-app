@@ -16,10 +16,12 @@ android {
         applicationId = "app.sinhalacaptions"
         minSdk = 29
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1-test"
+        versionCode = 2
+        versionName = "0.2-test"
+        buildConfigField("String", "UPDATE_URL", "\"${property("updateUrl")}\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
+    buildFeatures.buildConfig = true
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     if (signing.isNotEmpty()) signingConfigs.create("release") {
         storeFile = rootProject.file(signing.getProperty("file"))

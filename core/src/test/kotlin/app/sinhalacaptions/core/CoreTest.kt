@@ -18,7 +18,7 @@ class CoreTest {
         val seen = mutableListOf<JSONObject>()
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         server.createContext("/") { x ->
-            seen += JSONObject(x.requestBody.readBytes().decodeToString()).put("key", x.requestHeaders.getFirst("x-goog-api-key"))
+            seen += JSONObject(x.requestBody.readBytes().decodeToString().ifEmpty { "{}" }).put("key", x.requestHeaders.getFirst("x-goog-api-key"))
             val (code, text) = replies[minOf(seen.size, replies.size) - 1]
             val bytes = text.toByteArray()
             x.sendResponseHeaders(code, bytes.size.toLong()); x.responseBody.use { it.write(bytes) }
@@ -93,6 +93,39 @@ class CoreTest {
             val e = assertFailsWith<CaptionException> { Gemini("k", "m", url, { fail("should not wait") }).findTopic("x", "") }
             assertContains(e.message!!, words)
         }
+    }
+
+    @Test fun checksTheKeyBeforeSavingIt() {
+        withServer(200 to "{}") { url, seen -> Gemini("good", "m", url).checkKey(); assertEquals("good", seen[0].getString("key")) }
+        withServer(400 to """{"error":{"details":[{"reason":"API_KEY_INVALID"}]}}""") { url, _ ->
+            assertContains(assertFailsWith<CaptionException> { Gemini("bad", "m", url).checkKey() }.message!!, "does not recognise")
+        }
+    }
+
+    @Test fun offersOnlyNewerVersionsAndRejectsDamagedDownloads() {
+        val apk = "app contents"
+        val sha = java.security.MessageDigest.getInstance("SHA-256").digest(apk.toByteArray()).joinToString("") { "%02x".format(it) }
+        fun latest(hash: String) = """{"versionCode":3,"versionName":"0.3","notes":"n","apk":"app.apk","sha256":"$hash"}"""
+        val file = java.io.File.createTempFile("update", ".apk")
+        withServer(200 to latest(sha), 200 to latest(sha), 200 to apk) { url, _ ->
+            assertNull(Updates.newer("$url/latest.json", 3))
+            val r = Updates.newer("$url/latest.json", 2)!!
+            assertEquals("$url/app.apk", r.apkUrl)
+            Updates.download(r, file) {}
+            assertEquals(apk, file.readText())
+        }
+        withServer(200 to latest("00"), 200 to apk) { url, _ ->
+            val r = Updates.newer("$url/latest.json", 2)!!
+            assertFailsWith<CaptionException> { Updates.download(r, file) {} }
+            assertFalse(file.exists())
+        }
+        withServer(404 to "") { url, _ -> assertFailsWith<CaptionException> { Updates.newer(url, 1) } }
+    }
+
+    @Test fun savedWorkComesBackTheSame() {
+        val d = Draft("content://v", "h", "t", "a, b", listOf(Piece(0, 5), Piece(5, 9)), listOf(1, 1),
+            listOf(Caption(0, 1, "අද", "අද video", listOf("අද")), Caption(1, 2, "x")))
+        assertEquals(d, Draft.fromJson(d.toJson()))
     }
 
     /** Saves the real requests so they can be compared with what Google accepts. */

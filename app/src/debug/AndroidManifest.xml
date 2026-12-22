@@ -1,0 +1,4 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Lets the tests use a local stand-in for the update page. Release builds only allow https. -->
+    <application android:usesCleartextTraffic="true" />
+</manifest>

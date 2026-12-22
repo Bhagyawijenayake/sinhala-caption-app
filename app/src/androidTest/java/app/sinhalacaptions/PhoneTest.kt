@@ -75,26 +75,73 @@ class PhoneTest {
         assertEquals(info.fps, out.fps, 1f)
     }
 
-    @Test fun screenShowsTheVideoAndTheLines() {
-        val intent = android.content.Intent(context, MainActivity::class.java).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-        val activity = tools.startActivitySync(intent) as MainActivity
-        tools.runOnMainSync { activity.openVideo(clip) }
-        SystemClock.sleep(12_000)
+    private fun open(): MainActivity = tools.startActivitySync(
+        android.content.Intent(context, MainActivity::class.java)
+            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK)
+    ) as MainActivity
+
+    private fun MainActivity.photo(name: String) = tools.runOnMainSync { save(picture(window.decorView), name) }
+
+    private fun waitFor(what: String, seconds: Int = 90, ready: () -> Boolean) {
+        val end = SystemClock.elapsedRealtime() + seconds * 1000
+        while (!ready()) { assertTrue(what, SystemClock.elapsedRealtime() < end); SystemClock.sleep(500) }
+    }
+
+    @Test fun walksThroughTheStepsAndKeepsTheWork() {
+        val settings = context.getSharedPreferences("settings", 0)
+        settings.edit().clear().commit()
+        File(context.filesDir, "draft.json").delete()
+        var a = open()
+        SystemClock.sleep(3_000); a.photo("1-key")
+        settings.edit().putString("key", "test").commit()
+        tools.runOnMainSync { a.show(Step.VIDEO) }
+        SystemClock.sleep(2_000); a.photo("2-start")
+        tools.runOnMainSync { a.openVideo(clip) }
+        waitFor("the video opens") { a.hasVideo }
+        SystemClock.sleep(6_000); a.photo("3-video")
+        tools.runOnMainSync { a.show(Step.WORDS) }
+        SystemClock.sleep(3_000); a.photo("4-words")
         tools.runOnMainSync {
-            activity.setCaptions(listOf(
+            a.setCaptions(listOf(
                 Caption(0, 1000, "අද උදේ ඉඳන්"),
                 Caption(1000, 1800, "වෙච්ච වීඩියෝ මං", "වෙච්ච video මං", listOf("මං")),
             ))
+            a.show(Step.EDIT); a.save(); a.finish()
         }
-        SystemClock.sleep(8_000)
-        tools.runOnMainSync { save(picture(activity.window.decorView), "top") }
-        tools.runOnMainSync {
-            fun find(v: View): android.widget.ScrollView? = v as? android.widget.ScrollView
-                ?: (v as? android.view.ViewGroup)?.let { g -> (0 until g.childCount).firstNotNullOfOrNull { find(g.getChildAt(it)) } }
-            find(activity.window.decorView)!!.fullScroll(View.FOCUS_DOWN)
+        a = open()
+        waitFor("the saved work comes back") { a.hasVideo }
+        SystemClock.sleep(6_000); a.photo("5-edit")
+        a.finish()
+    }
+
+    /** Serves a newer version from this phone and checks that it is downloaded and handed to Android. */
+    @Test fun downloadsAnUpdateAndHandsItToAndroid() {
+        val apk = File(context.packageCodePath).readBytes()
+        val sha = java.security.MessageDigest.getInstance("SHA-256").digest(apk).joinToString("") { "%02x".format(it) }
+        val json = """{"versionCode":99,"versionName":"9.9","notes":"Test notes","apk":"new.apk","sha256":"$sha"}""".toByteArray()
+        val server = java.net.ServerSocket(0)
+        kotlin.concurrent.thread(isDaemon = true) {
+            while (true) runCatching {
+                server.accept().use { s ->
+                    val path = s.getInputStream().bufferedReader().readLine().orEmpty()
+                    val body = if ("new.apk" in path) apk else json
+                    s.getOutputStream().apply {
+                        write("HTTP/1.0 200 OK\r\nContent-Length: ${body.size}\r\n\r\n".toByteArray()); write(body); flush()
+                    }
+                }
+            }
         }
-        SystemClock.sleep(8_000)
-        tools.runOnMainSync { save(picture(activity.window.decorView), "bottom") }
-        activity.finish()
+        val url = "http://127.0.0.1:${server.localPort}/latest.json"
+        val release = app.sinhalacaptions.core.Updates.newer(url, BuildConfig.VERSION_CODE)!!
+        assertEquals("9.9", release.name)
+        val file = File(context.cacheDir, "update.apk")
+        app.sinhalacaptions.core.Updates.download(release, file) {}
+        assertEquals(apk.size.toLong(), file.length())
+        val before = context.packageManager.packageInstaller.mySessions.size
+        Installer.install(context, file)
+        waitFor("Android asks about the update") { context.packageManager.packageInstaller.mySessions.size > before }
+        context.packageManager.packageInstaller.mySessions.forEach {
+            runCatching { context.packageManager.packageInstaller.abandonSession(it.sessionId) }
+        }
     }
 }
