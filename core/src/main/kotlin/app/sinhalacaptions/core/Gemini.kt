@@ -1,0 +1,152 @@
+package app.sinhalacaptions.core
+
+import org.json.JSONArray
+import org.json.JSONException
+import org.json.JSONObject
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.Base64
+
+/** An error whose message can be shown to the person as it is. */
+class CaptionException(message: String) : Exception(message)
+
+class Gemini(
+    private val key: String,
+    private val model: String,
+    private val baseUrl: String = "https://generativelanguage.googleapis.com/v1beta",
+    private val sleep: (Long) -> Unit = { Thread.sleep(it) },
+    private val onWait: (String) -> Unit = {},
+) {
+    /** Step 1: write down what is said, in short timed lines. */
+    fun listen(wav: ByteArray, hint: String): List<RawLine> {
+        val answer = ask(Prompts.listen(hint), wav, Prompts.linesSchema)
+        return answer.getJSONArray("lines").objects().map {
+            RawLine(it.getDouble("start"), it.getDouble("end"), it.getString("text"))
+        }
+    }
+
+    /** Step 2: work out what the video is about, and which names and terms belong to it. */
+    fun findTopic(transcript: String, hint: String): Topic {
+        val answer = ask(Prompts.topic(transcript, hint), null, Prompts.topicSchema)
+        return Topic(answer.getString("topic"), answer.getJSONArray("words").strings())
+    }
+
+    /** Step 3: listen again with the topic in mind. Lines keep their timing; only words change. */
+    fun check(wav: ByteArray, lines: List<Caption>, topic: Topic): List<Caption> {
+        if (lines.isEmpty()) return lines
+        val answer = ask(Prompts.check(lines, topic), wav, Prompts.checkSchema)
+        val fixed = answer.getJSONArray("lines").objects().associateBy { it.getInt("id") }
+        return lines.mapIndexed { i, line ->
+            val text = fixed[i]?.optString("text")?.trim().orEmpty()
+            // A line the check skipped was not confirmed, so it is marked for the person instead.
+            if (text.isEmpty()) line.copy(doubts = line.words)
+            else line.copy(text = text, doubts = fixed.getValue(i).optJSONArray("doubts")?.strings().orEmpty())
+        }
+    }
+
+    private fun ask(prompt: String, wav: ByteArray?, schema: JSONObject): JSONObject {
+        val body = requestBody(prompt, wav, schema).toString().toByteArray()
+        var busyTries = 0
+        var badAnswers = 0
+        while (true) {
+            val (code, text) = try {
+                post(body)
+            } catch (e: IOException) {
+                0 to ""
+            }
+            if (code == 200) {
+                try {
+                    return parseAnswer(text)
+                } catch (e: JSONException) {
+                    if (++badAnswers >= 3) throw CaptionException("Gemini's answer could not be read. Please try again.")
+                    continue
+                }
+            }
+            val waitMs = waitFor(code, text, busyTries++)
+            val why = when (code) {
+                0 -> "No connection"
+                429 -> "Free limit reached for this minute"
+                else -> "Google is busy"
+            }
+            onWait("$why. Trying again in ${(waitMs + 999) / 1000} seconds.")
+            sleep(waitMs)
+        }
+    }
+
+    private fun waitFor(code: Int, text: String, tries: Int): Long {
+        if (code == 429) {
+            if (text.contains("PerDay")) throw CaptionException(
+                "You have used today's free limit for $model. Choose another model, or try again tomorrow."
+            )
+            if (tries >= 6) throw CaptionException("The free limit is still reached. Please try again later.")
+            val asked = Regex("\"retryDelay\"\\s*:\\s*\"([0-9.]+)s\"").find(text)?.groupValues?.get(1)?.toDoubleOrNull()
+            return ((asked ?: 30.0) * 1000).toLong().coerceIn(1_000, 120_000) + 1_000
+        }
+        if (code == 0 || code >= 500) {
+            if (tries >= 5) throw CaptionException(
+                if (code == 0) "Could not reach Google. Check your internet connection."
+                else "Google is too busy right now. Please try again later."
+            )
+            return minOf(60_000L, 5_000L shl tries)
+        }
+        if (text.contains("API_KEY_INVALID")) throw CaptionException("This Gemini key is not valid. Please check it.")
+        if (code == 404) throw CaptionException("The model $model is not available. Choose another model.")
+        val detail = runCatching { JSONObject(text).getJSONObject("error").getString("message") }.getOrDefault("")
+        throw CaptionException("Gemini refused the request ($code). $detail".trim())
+    }
+
+    private fun post(body: ByteArray): Pair<Int, String> {
+        val connection = URL("$baseUrl/models/$model:generateContent").openConnection() as HttpURLConnection
+        try {
+            connection.requestMethod = "POST"
+            connection.connectTimeout = 30_000
+            connection.readTimeout = 300_000
+            connection.doOutput = true
+            connection.setRequestProperty("Content-Type", "application/json")
+            connection.setRequestProperty("x-goog-api-key", key)
+            connection.setFixedLengthStreamingMode(body.size)
+            connection.outputStream.use { it.write(body) }
+            val code = connection.responseCode
+            val stream = if (code < 400) connection.inputStream else connection.errorStream
+            return code to (stream?.use { it.readBytes().decodeToString() } ?: "")
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    companion object {
+        fun requestBody(prompt: String, wav: ByteArray?, schema: JSONObject): JSONObject {
+            val parts = JSONArray()
+            if (wav != null) parts.put(
+                JSONObject().put(
+                    "inlineData",
+                    JSONObject().put("mimeType", "audio/wav").put("data", Base64.getEncoder().encodeToString(wav))
+                )
+            )
+            parts.put(JSONObject().put("text", prompt))
+            return JSONObject()
+                .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", parts)))
+                .put(
+                    "generationConfig",
+                    JSONObject().put("responseMimeType", "application/json").put("responseSchema", schema)
+                )
+        }
+
+        fun parseAnswer(response: String): JSONObject {
+            val candidate = JSONObject(response).optJSONArray("candidates")?.optJSONObject(0)
+                ?: throw CaptionException("Gemini did not answer for this video. It may have been blocked by its safety rules.")
+            val parts = candidate.optJSONObject("content")?.optJSONArray("parts")?.objects().orEmpty()
+            val text = parts.filterNot { it.optBoolean("thought") }.joinToString("") { it.optString("text") }
+            if (text.isBlank()) {
+                val reason = candidate.optString("finishReason", "UNKNOWN")
+                if (reason == "STOP") throw JSONException("empty answer")
+                throw CaptionException("Gemini stopped without an answer ($reason).")
+            }
+            return JSONObject(text)
+        }
+    }
+}
+
+internal fun JSONArray.objects(): List<JSONObject> = (0 until length()).map { getJSONObject(it) }
+internal fun JSONArray.strings(): List<String> = (0 until length()).map { getString(it).trim() }.filter { it.isNotEmpty() }
