@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -35,6 +36,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
@@ -72,6 +74,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
@@ -98,6 +101,7 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.sinhalacaptions.Export
@@ -109,6 +113,7 @@ import app.sinhalacaptions.core.Motion
 import app.sinhalacaptions.core.Singlish
 import app.sinhalacaptions.core.Style
 import app.sinhalacaptions.core.Words
+import kotlinx.coroutines.delay
 
 class Playback(val time: State<Long>, private val now: State<Boolean>) { val playing get() = now.value }
 
@@ -118,7 +123,7 @@ fun rememberPlayback(studio: Studio): Playback {
     val time = remember { mutableLongStateOf(studio.player.currentPosition) }
     val playing = remember { mutableStateOf(studio.player.isPlaying) }
     LaunchedEffect(Unit) {
-        while (true) withFrameMillis { time.longValue = studio.player.currentPosition; playing.value = studio.player.isPlaying }
+        while (true) if (studio.export is Export.Running) delay(300) else withFrameMillis { time.longValue = studio.player.currentPosition; playing.value = studio.player.isPlaying }
     }
     return remember { Playback(time, playing) }
 }
@@ -192,18 +197,42 @@ private fun Transport(studio: Studio, playback: Playback) {
 
 @Composable
 private fun StylesTab(studio: Studio, style: Style) {
-    val clock = rememberClock()
-    LazyVerticalGrid(GridCells.Fixed(2), Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp, 10.dp, 16.dp, 24.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        items(Style.PRESETS, key = { it.preset }) { preset ->
-            val on = style.preset == preset.preset
-            val edge by animateColorAsState(if (on) Flame else ClayHigh, label = "edge")
-            Column(Modifier.clip(RoundedCornerShape(20.dp)).border(2.dp, edge, RoundedCornerShape(20.dp)).background(ClayHigh).clickable(role = Role.RadioButton) { studio.restyle { it.withPreset(preset) } }) {
-                StyleSample(preset, studio.fonts, clock, Modifier.fillMaxWidth().height(96.dp).background(Brush.linearGradient(listOf(Color(0xFF3B4A52), Color(0xFF5B4A41)))))
-                Row(Modifier.padding(14.dp, 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(preset.preset, Modifier.weight(1f), Cream, style = MaterialTheme.typography.titleSmall)
-                    if (on) Icon(Icons.Filled.Check, "Chosen", Modifier.size(18.dp), Flame)
+    // While a video is being made, the phone's strength is better spent on that.
+    val exporting by remember { derivedStateOf { studio.export is Export.Running } }
+    val clock = rememberClock(!exporting)
+    val groups = Style.GROUPS.toMap()
+    var group by rememberSaveable { mutableStateOf(groups.entries.find { g -> g.value.any { it.preset == style.preset } }?.key ?: MY_LOOKS) }
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.padding(vertical = 8.dp).horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), Arrangement.spacedBy(8.dp)) {
+            groups.keys.forEach { Choice(it, it == group) { group = it } }
+            Choice(MY_LOOKS, group == MY_LOOKS) { group = MY_LOOKS }
+        }
+        LazyVerticalGrid(GridCells.Fixed(2), Modifier.weight(1f), contentPadding = PaddingValues(16.dp, 4.dp, 16.dp, 24.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (group == MY_LOOKS) item(span = { GridItemSpan(maxLineSpan) }) {
+                Column {
+                    BigButton("Save the look I have now", Modifier.fillMaxWidth(), Icons.Filled.Add, quiet = true) { studio.saveMyStyle() }
+                    Text("New videos start with the look you saved last.", Modifier.padding(4.dp, 8.dp), Sand, style = MaterialTheme.typography.bodySmall)
                 }
             }
+            items(groups[group] ?: studio.myStyles, key = { it.preset }) { look ->
+                StyleCard(studio, look, style.preset == look.preset, clock, Modifier, 96.dp, if (group == MY_LOOKS) ({ studio.removeMyStyle(look) }) else null)
+            }
+        }
+    }
+}
+
+private const val MY_LOOKS = "My looks"
+
+/** One look, moving, with its name. A tap uses it. */
+@Composable
+fun StyleCard(studio: Studio, look: Style, on: Boolean, clock: State<Long>, modifier: Modifier, height: Dp, onRemove: (() -> Unit)? = null) {
+    val edge by animateColorAsState(if (on) Flame else ClayHigh, label = "edge")
+    Column(modifier.clip(RoundedCornerShape(20.dp)).border(2.dp, edge, RoundedCornerShape(20.dp)).background(ClayHigh).clickable(role = Role.RadioButton) { studio.restyle { it.withPreset(look) } }) {
+        StyleSample(look, studio.fonts, clock, Modifier.fillMaxWidth().height(height).background(Brush.linearGradient(listOf(Color(0xFF3B4A52), Color(0xFF5B4A41)))))
+        Row(Modifier.heightIn(min = 40.dp).padding(start = 14.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(look.preset, Modifier.weight(1f), Cream, style = MaterialTheme.typography.titleSmall, maxLines = 1)
+            if (on) Icon(Icons.Filled.Check, "Chosen", Modifier.padding(end = 8.dp).size(18.dp), Flame)
+            if (onRemove != null) IconButton(onRemove, Modifier.size(40.dp)) { Icon(Icons.Filled.Close, "Remove ${look.preset}", Modifier.size(18.dp), Sand) }
         }
     }
 }
@@ -233,12 +262,19 @@ private fun TextTab(studio: Studio, style: Style) {
             }
         }
         Group("Text colour") { Colours(style.textColor) { c -> set { it.copy(textColor = c) } } }
+        Group("Second colour") {
+            Row(Modifier.padding(horizontal = 20.dp), Arrangement.spacedBy(8.dp)) {
+                Choice("One colour", style.textColor2 == 0) { set { it.copy(textColor2 = 0) } }
+                Choice("Two colours", style.textColor2 != 0) { set { if (it.textColor2 == 0) it.copy(textColor2 = 0xFFFF6B35.toInt()) else it } }
+            }
+            AnimatedVisibility(style.textColor2 != 0) { Box(Modifier.padding(top = 12.dp)) { Colours(style.textColor2) { c -> set { it.copy(textColor2 = c) } } } }
+        }
         Group("Spoken word") {
-            Choices(Highlight.entries, style.highlight, { listOf("Same", "Colour", "Marker", "Glow", "Grow", "Fill")[it.ordinal] }) { h -> set { it.copy(highlight = h) } }
-            AnimatedVisibility(style.highlight != Highlight.NONE) { Box(Modifier.padding(top = 12.dp)) { Colours(style.highlightColor) { c -> set { it.copy(highlightColor = c) } } } }
+            Choices(Highlight.entries, style.highlight, { listOf("Same", "Colour", "Marker", "Glow", "Grow", "Fill", "Underline", "Wait dim")[it.ordinal] }) { h -> set { it.copy(highlight = h) } }
+            AnimatedVisibility(style.highlight != Highlight.NONE && style.highlight != Highlight.DIM) { Box(Modifier.padding(top = 12.dp)) { Colours(style.highlightColor) { c -> set { it.copy(highlightColor = c) } } } }
         }
         Group("Animation") {
-            Choices(Motion.entries, style.motion, { listOf("None", "Fade", "Pop", "Rise", "Bounce", "Type", "Neon")[it.ordinal] }) { m ->
+            Choices(listOf(Motion.WORDS) + (Motion.entries - Motion.WORDS), style.motion, { listOf("None", "Fade", "Pop", "Rise", "Bounce", "Type", "Neon", "Word pop", "Slam", "Blur", "Slide")[it.ordinal] }) { m ->
                 set { it.copy(motion = m) }
                 // Play the current caption again, so the choice can be seen at once.
                 studio.replayCue()
@@ -247,6 +283,7 @@ private fun TextTab(studio: Studio, style: Style) {
         Group("Size") { Slide(style.size, 0.035f..0.16f, "Text size") { v -> set { it.copy(size = v) } } }
         Group("Neon light") { Slide(style.glow, 0f..1f, "Neon light strength") { v -> set { it.copy(glow = v) } } }
         Group("Outline") { Slide(style.outline, 0f..0.3f, "Outline thickness") { v -> set { it.copy(outline = v) } } }
+        Group("3D edge") { Slide(style.depth, 0f..1f, "3D edge thickness") { v -> set { it.copy(depth = v) } } }
         Group("Box behind the text") {
             Choices(listOf(0, 0xCC141414.toInt(), -1, 0xFFFF6B35.toInt()), style.boxColor, { mapOf(0 to "None", -1 to "White", 0xFFFF6B35.toInt() to "Orange")[it] ?: "Dark" }) { c -> set { it.copy(boxColor = c) } }
         }
@@ -348,6 +385,12 @@ private fun WordsTab(studio: Studio, playback: Playback) {
             }
             if (unsure > 0) { Choice("$unsure to check", onlyUnsure) { onlyUnsure = !onlyUnsure }; Spacer(Modifier.width(12.dp)) }
             Switch(studio.singlish, studio::useSinglish, Modifier.semantics { contentDescription = "Singlish typing" })
+        }
+        Row(Modifier.fillMaxWidth().padding(20.dp, 0.dp, 20.dp, 8.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+            Choice("Match to voice", false) { studio.matchToVoice() }
+            Spacer(Modifier.weight(1f))
+            Choice("Earlier", false) { studio.shift(-100) }
+            Choice("Later", false) { studio.shift(100) }
         }
         LazyColumn(Modifier.weight(1f), list, PaddingValues(16.dp, 4.dp, 16.dp, 28.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(shown, key = { it.first }) { cue ->

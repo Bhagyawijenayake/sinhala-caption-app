@@ -7,6 +7,7 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
 import app.sinhalacaptions.core.CaptionException
+import app.sinhalacaptions.core.SPEECH_RATE
 import app.sinhalacaptions.core.SpeechBuffer
 import java.nio.ByteOrder
 
@@ -35,7 +36,6 @@ object SpeechReader {
             val speech = SpeechBuffer()
             val info = MediaCodec.BufferInfo()
             var inputDone = false
-            var first = true
             var rate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
             var channels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
             var isFloat = false
@@ -63,9 +63,10 @@ object SpeechReader {
                         out.getInteger(MediaFormat.KEY_PCM_ENCODING) == AudioFormat.ENCODING_PCM_FLOAT
                 } else if (o >= 0) {
                     if (info.size > 0) {
-                        // Sound can start later than the picture. Keep that gap so captions line up.
-                        if (first) speech.addSilence((info.presentationTimeUs / 1000).coerceIn(0, 60_000))
-                        first = false
+                        // Sound can start later than the picture, and some videos have holes in it. Without the
+                        // same silence here, every caption after a hole would come too early.
+                        val gap = info.presentationTimeUs / 1000 - speech.size * 1000L / SPEECH_RATE
+                        if (gap > 60) speech.addSilence(gap.coerceAtMost(60_000))
                         val buffer = codec.getOutputBuffer(o)!!
                         buffer.position(info.offset).limit(info.offset + info.size)
                         val data = buffer.slice().order(ByteOrder.nativeOrder())

@@ -72,7 +72,10 @@ object TikTok {
 fun VideoStage(studio: Studio, playing: Boolean, time: State<Long>, modifier: Modifier = Modifier) {
     val info = studio.info ?: return
     val style by rememberUpdatedState(studio.project?.style ?: Style())
-    val cues by rememberUpdatedState(studio.cues)
+    // Before there are captions, sample words show how the look will be on this video.
+    val sample = studio.cues.isEmpty()
+    val clock = rememberClock(sample)
+    val cues by rememberUpdatedState(if (sample) Words.group(sampleWords, style.wordsPerCue) else studio.cues)
     val isPlaying by rememberUpdatedState(playing)
     val painter = remember { CaptionPainter(studio.fonts) }
     val haptic = LocalHapticFeedback.current
@@ -93,7 +96,7 @@ fun VideoStage(studio: Studio, playing: Boolean, time: State<Long>, modifier: Mo
                         var down = 0f
                         detectDragGestures(
                             onDragStart = { across = style.across; down = style.position; dragging = true },
-                            onDragEnd = { dragging = false }, onDragCancel = { dragging = false },
+                            onDragEnd = { dragging = false; studio.captionDragged() }, onDragCancel = { dragging = false },
                         ) { change, move ->
                             change.consume()
                             across = (across + move.x / size.width).coerceIn(0f, 1f)
@@ -107,12 +110,12 @@ fun VideoStage(studio: Studio, playing: Boolean, time: State<Long>, modifier: Mo
             ) {
                 if (guide) tikTokGuide()
                 if (dragging && style.across == 0.5f) drawLine(Flame, Offset(size.width / 2, 0f), Offset(size.width / 2, size.height), 2.dp.toPx())
-                val now = time.value
+                val now = if (sample) clock.value % (sampleWords.last().endMs + 500) else time.value
                 val current = Words.at(cues, now)
                 // While paused between captions, show the next one so there is always something to style and move.
-                val cue = current ?: if (!isPlaying || dragging) cues.firstOrNull { it.startMs >= now } ?: cues.lastOrNull() else null
+                val cue = current ?: if (sample || !isPlaying || dragging) cues.firstOrNull { it.startMs >= now } ?: cues.lastOrNull() else null
                 if (cue != null) {
-                    val at = if (current != null && isPlaying) now else maxOf(now, cue.startMs + 400).coerceAtMost(maxOf(cue.endMs - 1, cue.startMs))
+                    val at = if (current != null && (sample || isPlaying)) now else maxOf(now, cue.startMs + 400).coerceAtMost(maxOf(cue.endMs - 1, cue.startMs))
                     var where = RectF()
                     drawIntoCanvas {
                         val c = it.nativeCanvas
@@ -134,6 +137,10 @@ fun VideoStage(studio: Studio, playing: Boolean, time: State<Long>, modifier: Mo
                 Box(Modifier.size(52.dp).background(Night.copy(alpha = 0.55f), CircleShape), Alignment.Center) {
                     Icon(Icons.Filled.PlayArrow, null, Modifier.size(30.dp), Cream)
                 }
+            }
+            AnimatedVisibility(sample || studio.dragTip && !dragging, Modifier.align(Alignment.TopCenter), enter = fadeIn(), exit = fadeOut()) {
+                Text(if (sample) "Sample words" else "Drag the words to move them", Modifier.padding(10.dp).background(if (sample) Night.copy(alpha = 0.6f) else Sun, RoundedCornerShape(10.dp)).padding(10.dp, 6.dp),
+                    if (sample) Cream else OnFlame, style = MaterialTheme.typography.labelMedium)
             }
             AnimatedVisibility(guide && covered, Modifier.align(Alignment.TopCenter), enter = fadeIn(), exit = fadeOut()) {
                 Text("TikTok may cover this", Modifier.padding(8.dp).background(Sun, RoundedCornerShape(8.dp)).padding(8.dp, 5.dp),
@@ -169,10 +176,11 @@ private val sampleWords = Words.split("අද අපි ලස්සන video �
 
 /** A running clock for the style samples, shared so that they all move together. */
 @Composable
-fun rememberClock(): State<Long> {
+fun rememberClock(on: Boolean = true): State<Long> {
     val clock = remember { mutableLongStateOf(0L) }
-    LaunchedEffect(Unit) {
-        val start = withFrameMillis { it }
+    LaunchedEffect(on) {
+        if (!on) return@LaunchedEffect
+        val start = withFrameMillis { it } - clock.longValue
         while (true) withFrameMillis { clock.longValue = it - start }
     }
     return clock

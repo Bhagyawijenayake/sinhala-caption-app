@@ -11,13 +11,34 @@ import java.util.Base64
 /** An error whose message can be shown to the person as it is. */
 class CaptionException(message: String) : Exception(message)
 
+/**
+ * Asks Gemini, with the first of [keys] and [models] that works. A later key is only for when the one before it has
+ * stopped working. It is never used to get around a free limit. Each model has its own free limit, so when one model's
+ * limit for the day is used up, the next one goes on.
+ */
 class Gemini(
-    private val key: String,
-    private val model: String,
+    private val keys: List<String>,
+    private val models: List<String>,
     private val baseUrl: String = GOOGLE,
     private val sleep: (Long) -> Unit = { Thread.sleep(it) },
     private val onWait: (String) -> Unit = {},
+    private val onDeadKey: (String) -> Unit = {},
+    private val onModel: (String) -> Unit = {},
 ) {
+    private var key = keys.first()
+    private var model = models.first()
+    @Volatile private var stopped = false
+    @Volatile private var asking: HttpURLConnection? = null
+
+    /**
+     * Ends the request that is running now, and allows no more. Interrupting the thread is not enough: a request that
+     * waits for its answer does not notice it, or reports it as a lost connection, which would then be tried again.
+     */
+    fun stop() {
+        stopped = true
+        asking?.disconnect()
+    }
+
     /** Step 1: write down what is said, in short timed lines. */
     fun listen(wav: ByteArray, hint: String): List<RawLine> {
         val answer = ask(Prompts.listen(hint), wav, Prompts.linesSchema)
@@ -80,16 +101,33 @@ class Gemini(
         var busyTries = 0
         var badAnswers = 0
         while (true) {
+            if (stopped) throw InterruptedException()
             val (code, text) = try {
                 post(body)
             } catch (e: IOException) {
                 0 to ""
             }
+            if (stopped) throw InterruptedException()
             if (code == 200) {
                 try {
                     return parseAnswer(text)
                 } catch (e: JSONException) {
                     if (++badAnswers >= 3) throw CaptionException("Gemini's answer could not be read. Please try again.")
+                    continue
+                }
+            }
+            if (isDeadKey(code, text)) {
+                val next = keys.getOrNull(keys.indexOf(key) + 1)
+                onDeadKey(key)
+                key = next ?: throw CaptionException("Google no longer accepts your Gemini key. Please add a new one.")
+                continue
+            }
+            if (code == 404 || code == 429 && text.contains("PerDay")) {
+                val next = models.getOrNull(models.indexOf(model) + 1)
+                if (next != null) {
+                    model = next
+                    busyTries = 0
+                    onModel(next)
                     continue
                 }
             }
@@ -104,10 +142,14 @@ class Gemini(
         }
     }
 
+    /** The key itself is wrong, deleted, expired or blocked. Reaching a limit is something else. */
+    private fun isDeadKey(code: Int, text: String) =
+        code == 401 || code == 403 || code == 400 && (text.contains("API_KEY_INVALID") || text.contains("API key expired"))
+
     private fun waitFor(code: Int, text: String, tries: Int): Long {
         if (code == 429) {
             if (text.contains("PerDay")) throw CaptionException(
-                "Today's free limit for this model is used up. Waiting will not help today. Choose another model in Settings, or try again tomorrow."
+                "Today's free limit is used up. The finished parts are saved, so you can go on from there tomorrow, or choose another model in Settings."
             )
             if (tries >= 10) throw CaptionException("The free limit is still reached. Please try again later.")
             val asked = Regex("\"retryDelay\"\\s*:\\s*\"([0-9.]+)s\"").find(text)?.groupValues?.get(1)?.toDoubleOrNull()
@@ -121,7 +163,6 @@ class Gemini(
             // Short waits at first, then every two minutes, for about half an hour in all.
             return minOf(120_000L, 5_000L shl minOf(tries, 5))
         }
-        if (text.contains("API_KEY_INVALID")) throw CaptionException("This Gemini key is not valid. Please check it.")
         if (code == 404) throw CaptionException("The model $model is not available. Choose another model.")
         val detail = runCatching { JSONObject(text).getJSONObject("error").getString("message") }.getOrDefault("")
         throw CaptionException("Gemini refused the request ($code). $detail".trim())
@@ -129,6 +170,7 @@ class Gemini(
 
     private fun post(body: ByteArray): Pair<Int, String> {
         val connection = URL("$baseUrl/models/$model:generateContent").openConnection() as HttpURLConnection
+        asking = connection
         try {
             connection.requestMethod = "POST"
             connection.connectTimeout = 30_000
@@ -142,6 +184,7 @@ class Gemini(
             val stream = if (code < 400) connection.inputStream else connection.errorStream
             return code to (stream?.use { it.readBytes().decodeToString() } ?: "")
         } finally {
+            asking = null
             connection.disconnect()
         }
     }

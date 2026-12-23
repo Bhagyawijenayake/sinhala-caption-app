@@ -28,18 +28,29 @@ class AkuruApp : Application() {
 class WorkService : Service() {
     private val scope = MainScope()
     private var watching: Job? = null
+    /** The newest start. Stopping with it leaves the service alone if yet another start is already on its way. */
+    private var latest = 0
     private var awake: PowerManager.WakeLock? = null
 
     override fun onBind(intent: Intent?) = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val studio = (application as AkuruApp).studio
-        startForeground(WORKING, Notices.working(this, studio.busy ?: Busy("Finishing", null)), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        // Android refuses this if the person has already left the app. The work then goes on without the notification.
+        runCatching {
+            startForeground(WORKING, Notices.working(this, studio.busy ?: Busy("Finishing", null)), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        }
+        latest = startId
+        // The work can have been stopped before Android got here.
+        if (studio.busy == null) {
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
         if (awake == null) awake = getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "akuru:work").apply { acquire(6 * 60 * 60 * 1000L) }
         if (watching == null) watching = scope.launch {
             snapshotFlow { studio.busy }.collect { busy ->
-                if (busy == null) stopSelf()
+                if (busy == null) stopSelf(latest)
                 else getSystemService(NotificationManager::class.java).notify(WORKING, Notices.working(this@WorkService, busy))
             }
         }
@@ -59,9 +70,13 @@ class WorkService : Service() {
     companion object {
         private const val WORKING = 1
 
-        /** Called while the app is on screen. If Android refuses, the work still runs, but may pause in the background. */
+        /**
+         * Called while the app is on screen. If Android refuses, the work still runs, but may pause in the background.
+         * This is a plain start on purpose: after startForegroundService, Android closes the app if a slow phone needs
+         * too long to get to [onStartCommand].
+         */
         fun start(context: Context) {
-            runCatching { context.startForegroundService(Intent(context, WorkService::class.java)) }
+            runCatching { context.startService(Intent(context, WorkService::class.java)) }
         }
     }
 }

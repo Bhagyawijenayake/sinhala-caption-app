@@ -2,9 +2,11 @@
 
 An Android app that puts Sinhala captions on your videos, using your own free Gemini API key. Mixed Sinhala and English speech is written the way people write it, with English words in English letters.
 
-- 17 moving caption styles, including neon, with 9 Sinhala fonts. You can add your own font files.
+- 31 ready-made looks for vlogs, news, sad songs, sport and more, with 17 Sinhala fonts. You can save your own looks and add your own font files.
 - Show 1 to 6 words at a time, and change colours, size, outline and animation.
 - Drag the caption anywhere on the video. A TikTok overlay shows what TikTok's buttons would cover.
+- Try everything with a sample video before adding a key.
+- Words appear when they are said. The phone finds each word in the sound itself.
 - Correct captions line by line, with Singlish typing.
 - Projects are saved on the phone. Work goes on while you use other apps.
 - Export at the original size, or smaller if you choose.
@@ -36,6 +38,13 @@ A release build is signed when `keystore.properties` exists in the project folde
 
 To publish an update, raise `versionCode` and `versionName` in `app/build.gradle.kts`, run `./publish.sh "What is new"`, then commit and push `download/`. Installed apps offer the new version when they are opened.
 
+## Gemini keys and limits
+
+The app keeps up to three keys. A backup key is used only when the key before it stops working, never to get past a free limit. Finished parts of a video are saved on the phone, so they are not sent to Google again after an interruption.
+
 ## Fonts
 
-All fonts are under the SIL Open Font License. Each licence is next to its font in [app/src/main/assets/fonts](app/src/main/assets/fonts): Noto Sans Sinhala, Noto Serif Sinhala, Google Sans (reduced to Latin and Sinhala letters), Gemunu Libre, Stick No Bills, Yaldevi, Hind Colombo, Abhaya Libre and Maname.
+All fonts are under the SIL Open Font License. Each licence is next to its font in [app/src/main/assets/fonts](app/src/main/assets/fonts).
+
+- Sinhala: Noto Sans Sinhala, Noto Serif Sinhala, Google Sans, Gemunu Libre, Stick No Bills, Yaldevi, Hind Colombo, Abhaya Libre, Maname, and CCAnupama, CCOldPress, CCRustic, CCSellipi, Motta Type One, Sigiri and Theeru, which were built from the sources published by [Mooniak](https://github.com/mooniak).
+- English letters for the fonts that have none: Montserrat, Anton, Poppins, Bangers, Caveat Brush and Abhaya Libre. These files and Google Sans are reduced to the letters the app needs.

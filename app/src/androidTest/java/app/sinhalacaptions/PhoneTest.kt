@@ -57,7 +57,7 @@ class PhoneTest {
     @Test fun drawsEveryStyleAndFont() {
         val w = 1080; val cell = 540; val high = 330; val rows = (Style.PRESETS.size + 1) / 2
         val fontsTop = 150 + rows * high + 110
-        val b = Bitmap.createBitmap(w, fontsTop + 3 * 190 + 30, Bitmap.Config.ARGB_8888).apply { eraseColor(0xFF14100E.toInt()) }
+        val b = Bitmap.createBitmap(w, fontsTop + (Fonts.BUILT_IN.size + 2) / 3 * 190 + 30, Bitmap.Config.ARGB_8888).apply { eraseColor(0xFF14100E.toInt()) }
         val c = Canvas(b)
         val label = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = fonts.typeface("GoogleSans"); color = 0xFFFFF3DC.toInt(); textSize = 54f }
         c.drawText("Caption styles", 30f, 95f, label)
@@ -67,10 +67,10 @@ class PhoneTest {
             val x = i % 2 * cell + 15f; val y = 150f + i / 2 * high
             card.shader = LinearGradient(x, y, x + cell, y + high, 0xFF3B4A52.toInt(), 0xFF6B5648.toInt(), Shader.TileMode.CLAMP)
             c.drawRoundRect(x, y, x + cell - 30, y + high - 30, 28f, 28f, card)
-            val text = listOf("අද අපි ලස්සන video එකක් බලමු", "ලස්සන video එකක්", "පට්ට ලස්සනයි", "ලස්සන")[if (style.wordsPerCue == 1) 3 else if (style.wordsPerCue == 2) 2 else if (style.wordsPerCue == 3) 1 else 0]
+            val text = when (style.wordsPerCue) { 1 -> "ලස්සන"; 2 -> "පට්ට ලස්සනයි"; 3 -> "ලස්සන video එකක්"; else -> "අද අපි ලස්සන video එකක් බලමු" }
             val before = b.copy(Bitmap.Config.ARGB_8888, false)
             c.save(); c.clipRect(x, y, x + cell - 30, y + high - 30); c.translate(x, y)
-            painter.draw(c, cue(text), if (style.wordsPerCue == 1) 400 else if (style.motion == Motion.TYPE) 1900 else 900, style.copy(position = 0.42f, size = style.size * if (style.wordsPerCue in 1..3) 1.8f else 1.45f), cell - 30, high - 30)
+            painter.draw(c, cue(text), when { style.wordsPerCue == 1 -> 400L; style.motion == Motion.TYPE -> 1700L; style.motion == Motion.WORDS -> 1400L; else -> 900L }, style.copy(position = 0.42f, size = style.size * if (style.wordsPerCue in 1..3) 1.7f else 1.4f), cell - 30, high - 30)
             c.restore()
             assertFalse("${style.preset} draws something", before.sameAs(b))
             label.textSize = 30f
@@ -88,6 +88,20 @@ class PhoneTest {
             c.drawText(font.name, x + 165 - label.measureText(font.name) / 2, y + 140, label)
         }
         save(b, "styles")
+    }
+
+    /** Each way of coming in, at a few moments. */
+    @Test fun drawsTheNewAnimations() {
+        val kinds = listOf(Motion.WORDS, Motion.SLAM, Motion.BLUR, Motion.SLIDE, Motion.TYPE)
+        val times = listOf(40L, 120, 260, 620, 1400)
+        val b = Bitmap.createBitmap(times.size * 420, kinds.size * 200, Bitmap.Config.ARGB_8888).apply { eraseColor(0xFF33414A.toInt()) }
+        val painter = CaptionPainter(fonts)
+        kinds.forEachIndexed { r, kind -> times.forEachIndexed { c, t ->
+            Canvas(b).apply { translate(c * 420f, r * 200f); clipRect(0, 0, 420, 200)
+                painter.draw(this, cue("ශ්‍රී ලංකාවේ ක්‍රීඩා"), t, Style(motion = kind, font = "Montserrat", size = 0.24f, position = 0.5f), 420, 200) }
+        } }
+        save(b, "motions")
+        assertEquals("ක්‍රී", CaptionPainter.typed("ක්‍රීඩා", Word("", 0, 1000, 0), 10))
     }
 
     /** The neon start and glow over a dark picture, moment by moment. */
@@ -169,42 +183,152 @@ class PhoneTest {
     private fun ui(step: () -> Unit) = tools.runOnMainSync(step)
     private val lines = listOf(Caption(0, 1000, "අද උදේ ඉඳන්"), Caption(1000, 1800, "වෙච්ච video මං", doubts = listOf("මං")))
 
-    /** Opens each screen, then goes away and starts again as if Android had closed the app. */
-    @Test fun showsEveryScreenAndComesBackToTheProject() {
+    private fun reset(studio: Studio) = ui {
+        studio.stopWork()
+        studio.closeExport()
+        studio.notice = null
+        if (studio.project != null) studio.leave()
+        studio.delete(studio.projects.map { it.id }.toSet())
+        studio.keys.forEach { studio.removeKey(it) }
+        studio.myStyles.forEach { studio.removeMyStyle(it) }
+        studio.goHome()
+    }
+
+    /** What a new person sees, from the first screen to the key. */
+    @Test fun aNewPersonCanTryEverythingBeforeAddingAKey() {
         val a = open()
         val studio = a.studio
-        ui { if (studio.project != null) studio.leave(); studio.screen = Screen.KEY }
-        SystemClock.sleep(4_000); a.photo("1-key")
-        prefs().edit().putString("key", "test").commit()
-        ui { studio.delete(studio.projects.map { it.id }.toSet()); studio.screen = Screen.HOME }
-        SystemClock.sleep(3_000); a.photo("2-home-empty")
-        ui { studio.startNew(clip) }
+        reset(studio)
+        a.photo("1-first")
+        ui { studio.openSample() }
+        waitFor("the sample opens") { studio.screen == Screen.EDITOR }
+        SystemClock.sleep(3_000); a.photo("2-sample")
+        ui { studio.restyle { it.withPreset(Style.PRESETS.first { s -> s.preset == "Neon cyan" }) }; studio.saveMyStyle() }
+        assertEquals("My look 1", studio.project!!.style.preset)
+        ui { studio.leave(); studio.startNew(clip) }
         waitFor("the video opens") { studio.screen == Screen.SETUP }
-        SystemClock.sleep(3_000); a.photo("3-setup")
-        ui { studio.openWith(clip, lines, "Film review"); studio.restyle { it.withPreset(Style.PRESETS[2]) }; studio.showTikTokGuide(true) }
-        SystemClock.sleep(6_000); a.photo("4-editor")
-        ui { studio.tab = Tab.TEXT }
-        a.photo("4-text")
-        ui { studio.tab = Tab.WORDS }
-        a.photo("4-words")
-        ui { studio.restyle { it.withPreset(Style.PRESETS[1]) } }
-        ui { studio.restyle { it.copy(position = 0.4f) }; studio.screen = Screen.NAMES }
-        SystemClock.sleep(3_000); a.photo("5-names")
+        assertEquals("new videos start with the saved look", "My look 1", studio.project!!.style.preset)
+        a.photo("3-setup")
+        ui { studio.makeCaptions() }
+        assertEquals(Screen.KEY, studio.screen)
+        a.photo("4-key")
+        ui { studio.closeKeys() }
+        assertEquals(Screen.SETUP, studio.screen)
+        reset(studio)
+    }
+
+    /** Opens the editor, then goes away and starts again as if Android had closed the app. */
+    @Test fun comesBackToTheProject() {
+        val a = open()
+        val studio = a.studio
+        reset(studio)
+        ui { studio.openWith(clip, lines, "Film review"); studio.showTikTokGuide(true); studio.tab = Tab.TEXT }
+        a.photo("5-text")
+        ui { studio.restyle { it.copy(position = 0.4f) } }
         val id = studio.project!!.id
         ui { a.moveTaskToBack(true) }
         waitFor("the work is saved") { prefs().getString("open", null) == id }
         assertNotNull("the project stays open in the background", studio.project)
         lateinit var fresh: Studio
         ui { studio.saveNow(); fresh = Studio(context.applicationContext as android.app.Application) }
-        waitFor("a new start opens the same project") { fresh.project?.id == id && fresh.screen == Screen.NAMES }
+        waitFor("a new start opens the same project") { fresh.project?.id == id && fresh.screen == Screen.EDITOR }
         assertEquals(0.4f, fresh.project!!.style.position)
-        ui { fresh.player.release(); studio.leave() }
+        ui { fresh.player.release(); studio.showTikTokGuide(false); studio.leave() }
         assertNull(prefs().getString("open", null))
-        val b = open()
-        SystemClock.sleep(3_000); b.photo("6-home")
         ui { studio.delete(setOf(id)) }
         assertTrue(studio.projects.none { it.id == id })
         assertTrue("the video itself is not touched", File(clip.path!!).exists())
+    }
+
+    private fun videosInGallery() = context.contentResolver.query(android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI, arrayOf("_id"), null, null, null)!!.use { it.count }
+
+    /** Stop has to work at once while Google has not answered, and during a wait. */
+    @Test fun stopEndsTheWorkAtOnce() {
+        val a = open()
+        val studio = a.studio
+        reset(studio)
+        // Takes requests and never answers them. With [busy] set, it says that Google is busy.
+        val asked = java.util.concurrent.atomic.AtomicInteger()
+        var busy = false
+        val kept = mutableListOf<java.net.Socket>()
+        val server = java.net.ServerSocket(0)
+        kotlin.concurrent.thread(isDaemon = true) {
+            while (true) runCatching {
+                val s = server.accept()
+                asked.incrementAndGet()
+                kept += s
+                if (busy) s.getOutputStream().apply { write("HTTP/1.0 503 X\r\nContent-Length: 2\r\n\r\n{}".toByteArray()); flush(); s.shutdownOutput() }
+            }
+        }
+        prefs().edit().putString("task", null).commit()
+        ui { studio.keys = listOf("test"); studio.geminiUrl = "http://127.0.0.1:${server.localPort}"; studio.startNew(clip) }
+        waitFor("the video opens") { studio.screen == Screen.SETUP }
+
+        fun stopNow(what: String) {
+            val from = SystemClock.elapsedRealtime()
+            ui { studio.stopWork(); assertEquals(Screen.SETUP, studio.screen); assertNull(studio.busy) }
+            println("$what stopped in ${SystemClock.elapsedRealtime() - from} ms")
+            waitFor("the service stops: $what") { !service() }
+            val before = asked.get()
+            SystemClock.sleep(8_000)
+            assertEquals("no more requests: $what", before, asked.get())
+            assertEquals(Screen.SETUP, studio.screen)
+            assertNull(studio.notice)
+            assertNull("it must not go on when the app is opened again", prefs().getString("task", null))
+        }
+        ui { studio.makeCaptions() }
+        waitFor("Google is asked", 200) { asked.get() >= 1 }
+        stopNow("unanswered request")
+
+        busy = true
+        // Changing one's mind quickly must not upset Android's background service.
+        repeat(6) { ui { studio.makeCaptions() }; ui { studio.stopWork() } }
+        ui { studio.makeCaptions() }
+        waitFor("the app waits to try again") { studio.waiting != null }
+        stopNow("wait")
+
+        ui { studio.geminiUrl = app.sinhalacaptions.core.Gemini.GOOGLE }
+        reset(studio)
+    }
+
+    @Test fun exportsAgainAfterAStop() {
+        val a = open()
+        val studio = a.studio
+        reset(studio)
+        ui { studio.openWith(clip, lines); studio.export(null) }
+        val videos = videosInGallery()
+        SystemClock.sleep(4_000)
+        ui {
+            assertTrue(studio.export is Export.Running)
+            val from = SystemClock.elapsedRealtime()
+            studio.closeExport()
+            println("export stopped in ${SystemClock.elapsedRealtime() - from} ms")
+            assertNull(studio.export)
+        }
+        SystemClock.sleep(10_000)
+        assertNull(studio.export)
+        assertEquals("no video is saved after a stop", videos, videosInGallery())
+        // The phone's encoder is free again.
+        ui { studio.export(null) }
+        waitFor("a new export finishes", 500) { println("export: ${studio.export}"); studio.export !is Export.Running }
+        assertTrue("${studio.export}", studio.export is Export.Done)
+        reset(studio)
+    }
+
+    /** Works on videos that were captioned before, and without a key. */
+    @Test fun matchesTheWordsToTheVoice() {
+        val a = open()
+        val studio = a.studio
+        reset(studio)
+        ui { studio.openWith(clip, lines); studio.matchToVoice(); assertEquals(Screen.WORKING, studio.screen) }
+        waitFor("the words are matched", 200) { studio.screen == Screen.EDITOR }
+        assertEquals("The words now follow the voice.", studio.notice)
+        assertEquals(Words.fromLines(lines).map { it.text }, studio.project!!.words.map { it.text })
+        val first = studio.project!!.words[1].startMs
+        ui { studio.shift(100); studio.tab = Tab.WORDS }
+        assertEquals(first + 100, studio.project!!.words[1].startMs)
+        a.photo("6-words")
+        reset(studio)
     }
 
     /** Google is busy at first. The person leaves the app, and the captions are made anyway. */
@@ -212,9 +336,11 @@ class PhoneTest {
         fun answer(text: String) = org.json.JSONObject().put("candidates", org.json.JSONArray().put(org.json.JSONObject().put("content",
             org.json.JSONObject().put("parts", org.json.JSONArray().put(org.json.JSONObject().put("text", text)))))).toString()
         val replies = java.util.concurrent.ConcurrentLinkedQueue(listOf(
+            200 to "{}", // The key is checked first.
             503 to "{}", 503 to "{}",
             200 to answer("""{"lines":[{"start":0.1,"end":1.6,"text":"මේ film එක පට්ට"}]}"""),
             200 to answer("""{"topic":"A film","words":["Film"]}"""),
+            200 to answer("""{"lines":[{"id":0,"text":"මේ film එක පට්ට ලස්සනයි","doubts":[]}]}"""),
         ))
         val server = java.net.ServerSocket(0)
         kotlin.concurrent.thread(isDaemon = true) {
@@ -233,17 +359,20 @@ class PhoneTest {
                 }
             }
         }
-        prefs().edit().putString("key", "test").commit()
         val a = open()
         val studio = a.studio
-        ui { if (studio.project != null) studio.leave(); studio.geminiUrl = "http://127.0.0.1:${server.localPort}"; studio.startNew(clip) }
+        reset(studio)
+        ui { studio.geminiUrl = "http://127.0.0.1:${server.localPort}"; studio.startNew(clip) }
         waitFor("the video opens") { studio.screen == Screen.SETUP }
         ui { studio.makeCaptions() }
+        assertEquals("the key is asked for first", Screen.KEY, studio.screen)
+        // The work starts by itself once the key is accepted.
+        ui { studio.saveKey("test-key") }
         waitFor("the app says that Google is busy") { studio.stageNote.startsWith("Google is busy. Trying again by itself in") }
         a.photo("3-busy")
         ui { a.finishAndRemoveTask() }
-        waitFor("the captions are made", 180) { studio.screen == Screen.NAMES }
-        assertEquals("මේ film එක පට්ට", studio.project!!.words.joinToString(" ") { it.text })
+        waitFor("the captions are made", 180) { studio.screen == Screen.EDITOR }
+        assertEquals("මේ film එක පට්ට ලස්සනයි", studio.project!!.words.joinToString(" ") { it.text })
         assertEquals("A film", studio.project!!.topic)
         waitFor("the service stops") { !service() }
         ui { val id = studio.project!!.id; studio.geminiUrl = app.sinhalacaptions.core.Gemini.GOOGLE; studio.leave(); studio.delete(setOf(id)) }
@@ -251,13 +380,12 @@ class PhoneTest {
 
     /** Leaves the app during an export, and expects it to finish anyway. */
     @Test fun exportGoesOnInTheBackground() {
-        prefs().edit().putString("key", "test").commit()
         val a = open()
         val studio = a.studio
         ui { studio.openWith(clip, lines); studio.export(720) }
         SystemClock.sleep(1_500)
         ui { a.finishAndRemoveTask() }
-        waitFor("the service runs") { service() }
+        waitFor("the service runs", 200) { service() }
         waitFor("the export finishes", 500) { studio.export !is Export.Running }
         val done = studio.export as Export.Done
         assertEquals(720, done.info.width)

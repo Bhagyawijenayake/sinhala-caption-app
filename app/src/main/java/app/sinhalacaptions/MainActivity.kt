@@ -44,7 +44,6 @@ import app.sinhalacaptions.ui.AkuruTheme
 import app.sinhalacaptions.ui.EditorScreen
 import app.sinhalacaptions.ui.HomeScreen
 import app.sinhalacaptions.ui.KeyScreen
-import app.sinhalacaptions.ui.NamesScreen
 import app.sinhalacaptions.ui.Night
 import app.sinhalacaptions.ui.SetupScreen
 import app.sinhalacaptions.ui.WorkingScreen
@@ -90,7 +89,6 @@ class MainActivity : ComponentActivity() {
                     Screen.HOME -> HomeScreen(studio)
                     Screen.SETUP -> SetupScreen(studio)
                     Screen.WORKING -> WorkingScreen(studio)
-                    Screen.NAMES -> NamesScreen(studio)
                     Screen.EDITOR -> EditorScreen(studio)
                 }
             }

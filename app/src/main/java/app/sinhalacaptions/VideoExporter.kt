@@ -8,6 +8,7 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Environment
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.Looper
 import android.provider.MediaStore
 import androidx.annotation.OptIn
@@ -122,6 +123,10 @@ class CaptionOverlay(fonts: Fonts, private val cues: List<Cue>, private val styl
     }
 }
 
+/**
+ * Makes one video. The work has a thread of its own, because stopping it waits for the video encoder, which can take
+ * long enough to freeze the screen. [onProgress], [onDone] and [onError] are called on the main thread, never after [cancel].
+ */
 @OptIn(UnstableApi::class)
 class VideoExporter(
     private val context: Context,
@@ -131,12 +136,34 @@ class VideoExporter(
     private val onError: (String) -> Unit,
 ) {
     private val main = Handler(Looper.getMainLooper())
+    private val thread = HandlerThread("export").apply { start() }
+    private val worker = Handler(thread.looper)
     private var transformer: Transformer? = null
-    private val file = File(context.cacheDir, "export.mp4")
+    private val file = File(context.cacheDir, "export-${System.currentTimeMillis()}.mp4")
+    @Volatile private var stopped = false
+
+    private fun tell(what: () -> Unit) { main.post { if (!stopped) what() } }
+
+    private fun finish() {
+        transformer = null
+        file.delete()
+        thread.quitSafely()
+    }
 
     /** [shortSide] is null to keep the original size. The size is only ever changed when the person picks one. */
     fun start(video: Uri, info: VideoInfo, cues: List<Cue>, style: Style, shortSide: Int?) {
-        file.delete()
+        worker.post {
+            if (stopped) return@post
+            // Files left behind when Android closed the app in the middle.
+            context.cacheDir.listFiles { f -> f.name.startsWith("export") }?.forEach { it.delete() }
+            runCatching { begin(video, info, cues, style, shortSide) }.onFailure {
+                finish()
+                tell { onError(it.message ?: "It did not start.") }
+            }
+        }
+    }
+
+    private fun begin(video: Uri, info: VideoInfo, cues: List<Cue>, style: Style, shortSide: Int?) {
         val effects = mutableListOf<Effect>()
         var bitrate = info.exportBitrate
         if (shortSide != null && shortSide < min(info.width, info.height)) {
@@ -159,43 +186,44 @@ class VideoExporter(
             .setRequestedVideoEncoderSettings(VideoEncoderSettings.Builder().setBitrate(bitrate).build())
             .setEnableFallback(shortSide != null)
             .build()
-        val t = Transformer.Builder(context).setEncoderFactory(encoders)
+        val t = Transformer.Builder(context).setLooper(thread.looper).setEncoderFactory(encoders)
             // Slow phones can need a while per frame at large sizes, so allow more than the usual 25 seconds.
             .setMaxDelayBetweenMuxerSamplesMs(120_000)
             .addListener(object : Transformer.Listener {
             override fun onCompleted(composition: Composition, exportResult: ExportResult) {
-                transformer = null
-                Thread {
-                    val saved = runCatching { saveToGallery() to VideoInfo.read(context, Uri.fromFile(file)) }
-                    file.delete()
-                    main.post {
-                        saved.fold({ onDone(it.first, it.second) }, { onError("The video could not be saved: ${it.message}") })
-                    }
-                }.start()
+                val saved = runCatching { VideoInfo.read(context, Uri.fromFile(file)).let { saveToGallery() to it } }
+                finish()
+                main.post {
+                    // Stopped in the last moment, so the finished video is not wanted either.
+                    if (stopped) saved.onSuccess { (uri) -> Thread { context.contentResolver.delete(uri, null, null) }.start() }
+                    else saved.fold({ onDone(it.first, it.second) }, { onError("The video could not be saved: ${it.message}") })
+                }
             }
 
             override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) {
-                transformer = null
-                file.delete()
-                onError("${exportException.errorCodeName}: ${exportException.cause?.message ?: exportException.message}")
+                finish()
+                tell { onError("${exportException.errorCodeName}: ${exportException.cause?.message ?: exportException.message}") }
             }
         }).build()
         transformer = t
         t.start(composition, file.path)
         val holder = ProgressHolder()
-        main.post(object : Runnable {
+        worker.post(object : Runnable {
             override fun run() {
                 if (transformer !== t) return
-                if (t.getProgress(holder) == Transformer.PROGRESS_STATE_AVAILABLE) onProgress(holder.progress)
-                main.postDelayed(this, 500)
+                if (t.getProgress(holder) == Transformer.PROGRESS_STATE_AVAILABLE) { val percent = holder.progress; tell { onProgress(percent) } }
+                worker.postDelayed(this, 500)
             }
         })
     }
 
+    /** Returns at once. The encoder is let go in the background. */
     fun cancel() {
-        transformer?.cancel()
-        transformer = null
-        file.delete()
+        stopped = true
+        worker.post {
+            runCatching { transformer?.cancel() }
+            finish()
+        }
     }
 
     private fun saveToGallery(): Uri {
@@ -210,7 +238,15 @@ class VideoExporter(
             ?: throw IOException("the gallery refused the file")
         try {
             (resolver.openOutputStream(uri) ?: throw IOException("the gallery refused the file")).use { out ->
-                file.inputStream().use { it.copyTo(out, 1 shl 20) }
+                file.inputStream().use {
+                    val some = ByteArray(1 shl 20)
+                    while (true) {
+                        if (stopped) throw IOException("stopped")
+                        val n = it.read(some)
+                        if (n < 0) break
+                        out.write(some, 0, n)
+                    }
+                }
             }
             resolver.update(uri, ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }, null, null)
             return uri

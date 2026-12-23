@@ -1,7 +1,9 @@
 package app.sinhalacaptions
 
 import android.content.Context
+import android.graphics.Paint
 import android.graphics.Typeface
+import android.graphics.fonts.FontFamily
 import android.net.Uri
 import android.provider.OpenableColumns
 import app.sinhalacaptions.core.CaptionException
@@ -28,9 +30,29 @@ class Fonts(private val context: Context) {
     private fun standard() = builtIn("NotoSansSinhala")!!
 
     private fun builtIn(id: String): Typeface? {
+        val latin = LATIN[id] ?: return sinhala(id)
+        // These fonts have no English letters, or go better with others, so each is paired with an English font.
+        fun family(file: String, settings: String?) = FontFamily.Builder(
+            android.graphics.fonts.Font.Builder(context.assets, "fonts/$file.ttf").setFontVariationSettings(settings).build()
+        ).build()
+        return Typeface.CustomFallbackBuilder(family("$latin-Latin", null))
+            .addCustomFallback(family(FILES[id] ?: id, WEIGHTS[id]?.let { "'wght' $it" })).setSystemFallback("sans-serif").build()
+    }
+
+    private fun sinhala(id: String): Typeface? {
         val weight = WEIGHTS[id]
-        return Typeface.Builder(context.assets, "fonts/$id.ttf")
+        return Typeface.Builder(context.assets, "fonts/${FILES[id] ?: id}.ttf")
             .apply { if (weight != null) setFontVariationSettings("'wght' $weight") }.build()
+    }
+
+    private val heights = ConcurrentHashMap<String, Pair<Float, Float>>()
+
+    /** How far the letters reach above and below the line, for a text size of 1. Sinhala signs need more room than English letters. */
+    fun heights(id: String): Pair<Float, Float> = heights.getOrPut(id) {
+        val paint = Paint().apply { textSize = 100f }
+        val faces = listOfNotNull(typeface(id), if (id in LATIN) sinhala(id) else null)
+        val all = faces.map { paint.typeface = it; paint.fontMetrics }
+        all.minOf { it.ascent } / 100 to all.maxOf { it.descent } / 100
     }
 
     /** Copies a font file into the app, after checking that it can show Sinhala. */
@@ -64,9 +86,16 @@ class Fonts(private val context: Context) {
         private const val OWN = "own:"
         private val WEIGHTS = mapOf(
             "NotoSansSinhala" to 800, "NotoSerifSinhala" to 700, "GoogleSans" to 700, "GemunuLibre" to 800,
-            "StickNoBills" to 800, "Yaldevi" to 700,
+            "StickNoBills" to 800, "Yaldevi" to 700, "Montserrat" to 900,
+        )
+        private val FILES = mapOf("Montserrat" to "NotoSansSinhala")
+        private val LATIN = mapOf(
+            "Montserrat" to "Montserrat", "CCRustic" to "Anton", "Sigiri" to "Poppins", "Theeru" to "Bangers",
+            "CCAnupama" to "CaveatBrush", "CCSellipi" to "CaveatBrush", "MottaTypeOne" to "AbhayaLibre", "CCOldPress" to "AbhayaLibre",
         )
         val BUILT_IN = listOf(
+            Font("Montserrat", "Montserrat"), Font("CCRustic", "Rustic"), Font("Sigiri", "Sigiri"), Font("Theeru", "Theeru Comic"),
+            Font("CCAnupama", "Anupama Brush"), Font("CCSellipi", "Sellipi Pen"), Font("MottaTypeOne", "Motta"), Font("CCOldPress", "Old Press"),
             Font("NotoSansSinhala", "Noto Sans"), Font("GoogleSans", "Google Sans"), Font("GemunuLibre", "Gemunu Libre"),
             Font("StickNoBills", "Stick No Bills"), Font("Yaldevi", "Yaldevi"), Font("HindColombo", "Hind Colombo"),
             Font("AbhayaLibre", "Abhaya Libre"), Font("Maname", "Maname"), Font("NotoSerifSinhala", "Noto Serif"),

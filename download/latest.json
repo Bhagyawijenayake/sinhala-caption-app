@@ -1,7 +1,7 @@
 {
-  "versionCode": 3,
-  "versionName": "0.3",
-  "notes": "New look and name. 17 moving caption styles with neon, 9 Sinhala fonts, words at a time, drag captions, TikTok overlay, saved projects, and work that goes on in the background.",
-  "apk": "sinhala-captions.apk?v=3",
-  "sha256": "67c18eb08ca1ae0679b6646f831935d9fe631f7e34c70ab087552619d08d12ff"
+  "versionCode": 4,
+  "versionName": "0.4",
+  "notes": "Words now appear when they are said. The Stop button stops at once. 31 one-tap looks with new animations and 8 new Sinhala fonts. Try a sample video first, save your own look, and add backup Gemini keys.",
+  "apk": "sinhala-captions.apk?v=4",
+  "sha256": "ee1bf4ab2231c47a48ea023f3cfc9b5780d601e8061a43b35a5da59ab76c0eb0"
 }

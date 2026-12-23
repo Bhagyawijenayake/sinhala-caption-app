@@ -5,6 +5,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Test
 import java.net.InetSocketAddress
+import java.util.concurrent.atomic.AtomicInteger
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.test.*
@@ -109,7 +110,7 @@ class CoreTest {
         200 to answer(JSONObject("""{"lines":[{"start":0.1,"end":1,"text":"ඒ ලෙවල් රිසල්ට්"}]}""")),
         200 to answer(JSONObject("""{"lines":[{"id":0,"text":"A/L result","doubts":["result"]}]}""")),
     ) { url, seen ->
-        val g = Gemini("k", "m", url)
+        val g = Gemini(listOf("k"), listOf("m"), url)
         val lines = Timing.place(g.listen(ByteArray(4), "exam"), 0, 5000)
         val fixed = g.check(ByteArray(4), lines + Caption(1000, 2000, "මග හැරුණු"), Topic("Exams", listOf("A/L")))
         assertEquals("ඒ ලෙවල් රිසල්ට්", fixed[0].heard); assertEquals("A/L result", fixed[0].text)
@@ -123,34 +124,112 @@ class CoreTest {
         503 to "{}", 429 to """{"error":{"details":[{"retryDelay":"7s"}]}}""", 200 to answer(JSONObject("""{"topic":"t","words":["a"]}""")),
     ) { url, _ ->
         val waits = mutableListOf<Long>()
-        assertEquals(Topic("t", listOf("a")), Gemini("k", "m", url, { waits += it }).findTopic("x", ""))
+        assertEquals(Topic("t", listOf("a")), Gemini(listOf("k"), listOf("m"), url, { waits += it }).findTopic("x", ""))
         assertEquals(listOf(5_000L, 8_000L), waits)
     }
 
     @Test fun keepsTryingWhileGoogleIsBusyThenSaysSo() = withServer(*Array(21) { 503 to "{}" }) { url, _ ->
         val waits = mutableListOf<Long>()
         val notes = mutableSetOf<String>()
-        val e = assertFailsWith<CaptionException> { Gemini("k", "m", url, { waits += it }, { notes += it }).findTopic("x", "") }
+        val e = assertFailsWith<CaptionException> { Gemini(listOf("k"), listOf("m"), url, { waits += it }, { notes += it }).findTopic("x", "") }
         assertContains(e.message!!, "too busy")
         assertEquals(setOf("Google is busy."), notes)
         assertTrue(waits.sum() in 30 * 60_000L..45 * 60_000L)
     }
 
+    @Test fun usesTheNextKeyOnlyWhenAKeyHasStoppedWorking() {
+        val topic = answer(JSONObject("""{"topic":"t","words":["a"]}"""))
+        withServer(403 to "{}", 200 to topic) { url, seen ->
+            val dead = mutableListOf<String>()
+            Gemini(listOf("one", "two"), listOf("m"), url, onDeadKey = { dead += it }).findTopic("x", "")
+            assertEquals(listOf("one"), dead)
+            assertEquals(listOf("one", "two"), seen.map { it.getString("key") })
+        }
+        withServer(429 to """{"quotaId":"GenerateRequestsPerDayPerProjectPerModel-FreeTier"}""") { url, seen ->
+            assertFailsWith<CaptionException> { Gemini(listOf("one", "two"), listOf("m"), url).findTopic("x", "") }
+            assertEquals(listOf("one"), seen.map { it.getString("key") }, "a limit never moves to another key")
+        }
+        withServer(429 to """{"quotaId":"GenerateRequestsPerDayPerProjectPerModel-FreeTier"}""", 200 to topic) { url, _ ->
+            val models = mutableListOf<String>()
+            Gemini(listOf("one"), listOf("m", "n"), url, onModel = { models += it }).findTopic("x", "")
+            assertEquals(listOf("n"), models)
+        }
+    }
+
+    @Test fun stopEndsARequestThatIsStillWaitingForItsAnswer() {
+        val silent = java.net.ServerSocket(0)
+        val waits = AtomicInteger()
+        val gemini = Gemini(listOf("k"), listOf("m"), "http://127.0.0.1:${silent.localPort}", sleep = { waits.incrementAndGet() })
+        var ended: Throwable? = null
+        val asking = Thread { ended = runCatching { gemini.findTopic("a", "") }.exceptionOrNull() }.apply { start() }
+        silent.accept()
+        Thread.sleep(300)
+        gemini.stop()
+        asking.join(3_000)
+        silent.close()
+        assertTrue(ended is InterruptedException)
+        assertEquals(0, waits.get()) // It must not be tried again.
+    }
+
+    /** Made-up speech: each kind of letter is a noise or a chord of its own, and there are pauses that nobody mentioned. */
+    @Test fun findsWhenEachWordIsSaid() {
+        val random = java.util.Random(4)
+        val text = "සමන් mata ලොකු film එක pennanna හිතුවා shop මම නිසා kema බලන්න කියලා sudu අපි".split(" ")
+        val pcm = SpeechBuffer()
+        val said = mutableListOf<Word>()
+        repeat(60) { i ->
+            val word = text[random.nextInt(text.size)]
+            if (random.nextInt(4) == 0) repeat(SPEECH_RATE * (2 + random.nextInt(8)) / 10) { pcm.add(random.nextGaussian() * 8, SPEECH_RATE) }
+            val from = pcm.size
+            for (sound in Aligner.sounds(word)) repeat(SPEECH_RATE * (6 + random.nextInt(8)) / 100) { n ->
+                val t = n.toDouble() / SPEECH_RATE * 2 * Math.PI
+                pcm.add(if (sound >= 7) random.nextGaussian() * 200 * (sound - 5) else 2500 * (Math.sin(t * 180) + Math.sin(t * (300 + 160 * sound)) + Math.sin(t * (3400 - 300 * sound))), SPEECH_RATE)
+            }
+            said += Word(word, from / 16L, pcm.size / 16L, i / 4)
+        }
+        // Gemini's times: only for lines, all of them late, and none of them exact.
+        val lines = said.groupBy { it.line }.values.map { l ->
+            Caption(maxOf(0, l.first().startMs + 150 + random.nextInt(200)), l.last().endMs + 150 + random.nextInt(200), l.joinToString(" ") { it.text })
+        }
+        fun typicalError(words: List<Word>) = words.zip(said) { a, b -> Math.abs(a.startMs - b.startMs) }.sorted().let { it[it.size * 8 / 10] }
+        val rough = Words.fromLines(lines)
+        val found = Aligner.align(pcm.samples(), rough)
+        assertEquals(rough.map { it.text to it.line }, found.map { it.text to it.line })
+        assertTrue(found.zipWithNext().all { (a, b) -> a.startMs < a.endMs && a.endMs <= b.startMs })
+        assertTrue(typicalError(rough) > 200)
+        assertTrue(typicalError(found) <= 120)
+        assertEquals(rough, Aligner.align(ShortArray(100), rough))
+    }
+
+    @Test fun finishedPartsAreNotAskedForAgain() {
+        val file = Files.createTempFile("parts", ".json").toFile().apply { delete() }
+        val lines = listOf(Caption(5, 900, "අද video", doubts = listOf("අද")))
+        assertEquals(lines, Parts(file).lines("a") { lines })
+        assertEquals(lines, Parts(file).lines("a") { fail("asked again") })
+        Parts(file).clear()
+        assertEquals(emptyList(), Parts(file).lines("a") { emptyList() })
+    }
+
+    @Test fun styleNamesAreUniqueAndSurviveSaving() {
+        assertEquals(Style.PRESETS.size, Style.PRESETS.map { it.preset }.toSet().size)
+        Style.PRESETS.forEach { assertEquals(it, Style.fromJson(it.toJson())) }
+    }
+
     @Test fun explainsErrorsThatWaitingCannotFix() {
         for ((reply, words) in listOf(
-            (400 to """{"error":{"details":[{"reason":"API_KEY_INVALID"}]}}""") to "not valid",
-            (429 to """{"quotaId":"GenerateRequestsPerDayPerProjectPerModel-FreeTier"}""") to "free limit for this model is used up",
+            (400 to """{"error":{"details":[{"reason":"API_KEY_INVALID"}]}}""") to "no longer accepts",
+            (429 to """{"quotaId":"GenerateRequestsPerDayPerProjectPerModel-FreeTier"}""") to "free limit is used up",
             (404 to "{}") to "not available", (200 to """{"promptFeedback":{"blockReason":"OTHER"}}""") to "did not answer",
         )) withServer(reply) { url, _ ->
-            val e = assertFailsWith<CaptionException> { Gemini("k", "m", url, { fail("should not wait") }).findTopic("x", "") }
+            val e = assertFailsWith<CaptionException> { Gemini(listOf("k"), listOf("m"), url, { fail("should not wait") }).findTopic("x", "") }
             assertContains(e.message!!, words)
         }
     }
 
     @Test fun checksTheKeyBeforeSavingIt() {
-        withServer(200 to "{}") { url, seen -> Gemini("good", "m", url).checkKey(); assertEquals("good", seen[0].getString("key")) }
+        withServer(200 to "{}") { url, seen -> Gemini(listOf("good"), listOf("m"), url).checkKey(); assertEquals("good", seen[0].getString("key")) }
         withServer(400 to """{"error":{"details":[{"reason":"API_KEY_INVALID"}]}}""") { url, _ ->
-            assertContains(assertFailsWith<CaptionException> { Gemini("bad", "m", url).checkKey() }.message!!, "does not recognise")
+            assertContains(assertFailsWith<CaptionException> { Gemini(listOf("bad"), listOf("m"), url).checkKey() }.message!!, "does not recognise")
         }
     }
 

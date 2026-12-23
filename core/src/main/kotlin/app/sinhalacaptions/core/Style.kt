@@ -2,11 +2,14 @@ package app.sinhalacaptions.core
 
 import org.json.JSONObject
 
-/** How the word being spoken stands out. */
-enum class Highlight { NONE, COLOR, MARKER, GLOW, GROW, FILL }
+/** How the word being spoken stands out. DIM keeps the words that are still to come faint. */
+enum class Highlight { NONE, COLOR, MARKER, GLOW, GROW, FILL, UNDERLINE, DIM }
 
-/** How a caption comes onto the screen. TYPE shows each word as it is spoken. FLICKER starts like a neon sign. */
-enum class Motion { NONE, FADE, POP, RISE, BOUNCE, TYPE, FLICKER }
+/**
+ * How a caption comes onto the screen. WORDS pops in each word as it is spoken, and TYPE writes it letter by letter.
+ * FLICKER starts like a neon sign, SLAM lands from close up, BLUR comes into focus and SLIDE comes in from the side.
+ */
+enum class Motion { NONE, FADE, POP, RISE, BOUNCE, TYPE, FLICKER, WORDS, SLAM, BLUR, SLIDE }
 
 /** The full look of the captions. Sizes are shares of the text size, or of the video. Colours are ARGB. */
 data class Style(
@@ -23,6 +26,10 @@ data class Style(
     val shadow: Boolean = false,
     /** Strength of the neon light around all the words, in the text colour, from 0 to 1. */
     val glow: Float = 0f,
+    /** Lower colour of a two-colour text. 0 means one colour. */
+    val textColor2: Int = 0,
+    /** Thickness of a solid 3D edge behind the letters, from 0 to 1. */
+    val depth: Float = 0f,
     /** Text height as a share of the shorter side of the video. */
     val size: Float = 0.068f,
     /** How far down the video the middle of the caption sits. */
@@ -38,6 +45,7 @@ data class Style(
         .put("preset", preset).put("font", font).put("textColor", textColor).put("highlightColor", highlightColor)
         .put("highlight", highlight.name).put("motion", motion.name).put("outline", outline.toDouble())
         .put("outlineColor", outlineColor).put("boxColor", boxColor).put("shadow", shadow).put("glow", glow.toDouble())
+        .put("textColor2", textColor2).put("depth", depth.toDouble())
         .put("size", size.toDouble()).put("position", position.toDouble()).put("across", across.toDouble()).put("wordsPerCue", wordsPerCue)
 
     companion object {
@@ -51,7 +59,7 @@ data class Style(
                 Highlight.entries.find { it.name == j.optString("highlight") } ?: d.highlight,
                 Motion.entries.find { it.name == j.optString("motion") } ?: d.motion,
                 j.optDouble("outline", d.outline.toDouble()).toFloat(), j.optInt("outlineColor", d.outlineColor),
-                j.optInt("boxColor", d.boxColor), j.optBoolean("shadow", d.shadow), j.optDouble("glow", 0.0).toFloat(),
+                j.optInt("boxColor", d.boxColor), j.optBoolean("shadow", d.shadow), j.optDouble("glow", 0.0).toFloat(), j.optInt("textColor2"), j.optDouble("depth", 0.0).toFloat(),
                 j.optDouble("size", d.size.toDouble()).toFloat(), j.optDouble("position", d.position.toDouble()).toFloat(),
                 j.optDouble("across", d.across.toDouble()).toFloat(),
                 j.optInt("wordsPerCue", d.wordsPerCue),
@@ -63,24 +71,47 @@ data class Style(
         private fun neon(name: String, color: Int) = Style("Neon $name", "GemunuLibre", textColor = rgb(color), highlight = Highlight.NONE,
             motion = Motion.FLICKER, outline = 0f, glow = 1f, size = 0.082f)
 
-        val PRESETS = listOf(
-            Style("Clean"),
-            neon("cyan", 0x12F0E6),
-            Style("Marker", "GoogleSans", highlightColor = rgb(0xFF6B35), highlight = Highlight.MARKER, motion = Motion.POP, outline = 0f, shadow = true),
-            Style("Punch", "GemunuLibre", highlightColor = rgb(0x3DF58C), highlight = Highlight.GROW, motion = Motion.BOUNCE, outline = 0.18f, size = 0.105f, wordsPerCue = 2),
-            Style("Karaoke", "HindColombo", highlightColor = rgb(0x35D0FF), highlight = Highlight.FILL, motion = Motion.RISE, outline = 0.14f, wordsPerCue = 4),
-            Style("Glow", "Yaldevi", highlightColor = rgb(0xFF4FD8), highlight = Highlight.GLOW, motion = Motion.FADE, outline = 0f, shadow = true, size = 0.074f),
-            neon("pink", 0xFF5CD6),
-            neon("green", 0x4DFF7A),
-            Style("Ribbon", "GoogleSans", highlightColor = rgb(0xFFD23F), highlight = Highlight.COLOR, motion = Motion.RISE, outline = 0f, boxColor = 0xE6141414.toInt(), size = 0.06f, wordsPerCue = 4),
-            Style("Poster", "StickNoBills", textColor = rgb(0xFFF3DC), highlightColor = rgb(0xFF4B4B), highlight = Highlight.COLOR, motion = Motion.POP, outline = 0.1f, size = 0.115f, wordsPerCue = 2),
-            Style("Cinema", "AbhayaLibre", textColor = rgb(0xF6E9C9), highlight = Highlight.NONE, motion = Motion.FADE, outline = 0f, shadow = true, size = 0.066f, wordsPerCue = Words.AUTO),
-            neon("gold", 0xFFC93D),
-            neon("violet", 0xB98CFF),
-            Style("Typewriter", "NotoSerifSinhala", highlight = Highlight.NONE, motion = Motion.TYPE, outline = 0f, boxColor = 0xB3000000.toInt(), size = 0.056f, wordsPerCue = 5),
-            Style("Paper", "Maname", textColor = rgb(0x1C1714), highlightColor = rgb(0xC2261C), highlight = Highlight.COLOR, motion = Motion.POP, outline = 0f, boxColor = rgb(0xFFF6E5), size = 0.066f),
-            Style("One word", "GoogleSans", textColor = rgb(0xFFE14A), highlight = Highlight.NONE, motion = Motion.POP, outline = 0.2f, size = 0.12f, wordsPerCue = 1),
-            Style("Quiet", "HindColombo", highlight = Highlight.NONE, motion = Motion.FADE, outline = 0f, shadow = true, size = 0.048f, wordsPerCue = Words.AUTO),
+        /** Ready-made looks for different kinds of videos. Each sets the font, colours and animation together. */
+        val GROUPS = listOf(
+            "Trending" to listOf(
+                Style("Word pop", "Montserrat", highlightColor = rgb(0xFFD23F), highlight = Highlight.COLOR, motion = Motion.WORDS, outline = 0.16f, size = 0.085f),
+                Style("Slam", "CCRustic", textColor = rgb(0xFFE600), highlight = Highlight.NONE, motion = Motion.SLAM, outline = 0.14f, size = 0.135f, wordsPerCue = 2),
+                Style("Block", "Montserrat", textColor = rgb(0x141414), highlightColor = rgb(0xE4002B), highlight = Highlight.COLOR, motion = Motion.POP, outline = 0f, boxColor = WHITE, size = 0.07f),
+                Style("Sticker", "Sigiri", textColor = rgb(0xFFF04D), highlightColor = rgb(0xFF5CA8), highlight = Highlight.COLOR, motion = Motion.BOUNCE, outline = 0.1f, outlineColor = rgb(0x2A1150), depth = 1f, size = 0.088f, wordsPerCue = 2),
+                Style("Sunset", "Sigiri", textColor = rgb(0xFFE259), textColor2 = rgb(0xFF4E72), highlight = Highlight.NONE, motion = Motion.WORDS, outline = 0.12f, size = 0.086f),
+                Style("Punch", "GemunuLibre", highlightColor = rgb(0x3DF58C), highlight = Highlight.GROW, motion = Motion.BOUNCE, outline = 0.18f, size = 0.105f, wordsPerCue = 2),
+                Style("Marker", "GoogleSans", highlightColor = rgb(0xFF6B35), highlight = Highlight.MARKER, motion = Motion.POP, outline = 0f, shadow = true),
+            ),
+            "Neon" to listOf(
+                neon("cyan", 0x12F0E6), neon("pink", 0xFF5CD6), neon("green", 0x4DFF7A), neon("gold", 0xFFC93D), neon("violet", 0xB98CFF), neon("red", 0xFF4D4D),
+                Style("Glow", "Yaldevi", highlightColor = rgb(0xFF4FD8), highlight = Highlight.GLOW, motion = Motion.FADE, outline = 0f, shadow = true, size = 0.074f),
+            ),
+            "Sad and love" to listOf(
+                Style("Lyrics", "GoogleSans", highlight = Highlight.DIM, motion = Motion.FADE, outline = 0f, shadow = true, size = 0.078f, wordsPerCue = 5),
+                Style("Dream", "CCAnupama", textColor = rgb(0xFFF1DC), highlight = Highlight.NONE, motion = Motion.BLUR, outline = 0f, shadow = true, glow = 0.45f, size = 0.082f, wordsPerCue = 4),
+                Style("Love note", "CCSellipi", textColor = rgb(0xFFD3DF), highlight = Highlight.NONE, motion = Motion.TYPE, outline = 0f, shadow = true, glow = 0.5f, size = 0.092f, wordsPerCue = 4),
+                Style("Gold", "MottaTypeOne", textColor = rgb(0xFFF2B0), textColor2 = rgb(0xD9962B), highlight = Highlight.NONE, motion = Motion.BLUR, outline = 0.05f, outlineColor = rgb(0x3A2403), shadow = true, size = 0.088f),
+                Style("Cinema", "AbhayaLibre", textColor = rgb(0xF6E9C9), highlight = Highlight.NONE, motion = Motion.FADE, outline = 0f, shadow = true, size = 0.066f, wordsPerCue = Words.AUTO),
+                Style("Quiet", "HindColombo", highlight = Highlight.NONE, motion = Motion.FADE, outline = 0f, shadow = true, size = 0.048f, wordsPerCue = Words.AUTO),
+            ),
+            "Vlog" to listOf(
+                Style("Underline", "GoogleSans", highlightColor = rgb(0xFF7A1A), highlight = Highlight.UNDERLINE, motion = Motion.SLIDE, outline = 0f, shadow = true, size = 0.076f),
+                Style("Comic", "Theeru", highlightColor = rgb(0xFFD23F), highlight = Highlight.GROW, motion = Motion.SLAM, outline = 0.18f, size = 0.09f),
+                Style("Paper", "Maname", textColor = rgb(0x1C1714), highlightColor = rgb(0xC2261C), highlight = Highlight.COLOR, motion = Motion.POP, outline = 0f, boxColor = rgb(0xFFF6E5), size = 0.066f),
+                Style("Clean"),
+                Style("One word", "GoogleSans", textColor = rgb(0xFFE14A), highlight = Highlight.NONE, motion = Motion.POP, outline = 0.2f, size = 0.12f, wordsPerCue = 1),
+            ),
+            "News" to listOf(
+                Style("Headline", "Montserrat", highlightColor = rgb(0xFFE14A), highlight = Highlight.COLOR, motion = Motion.SLIDE, outline = 0f, boxColor = rgb(0xC8102E), size = 0.062f, wordsPerCue = 4),
+                Style("Ribbon", "GoogleSans", highlightColor = rgb(0xFFD23F), highlight = Highlight.COLOR, motion = Motion.RISE, outline = 0f, boxColor = 0xE6141414.toInt(), size = 0.06f, wordsPerCue = 4),
+                Style("Typewriter", "NotoSerifSinhala", highlight = Highlight.NONE, motion = Motion.TYPE, outline = 0f, boxColor = 0xB3000000.toInt(), size = 0.056f, wordsPerCue = 5),
+            ),
+            "Music and sport" to listOf(
+                Style("Gym", "CCRustic", textColor = rgb(0x5CFF3B), highlightColor = WHITE, highlight = Highlight.COLOR, motion = Motion.SLIDE, outline = 0f, boxColor = 0xF0080808.toInt(), size = 0.105f),
+                Style("Karaoke", "HindColombo", highlightColor = rgb(0x35D0FF), highlight = Highlight.FILL, motion = Motion.RISE, outline = 0.14f, wordsPerCue = 4),
+                Style("Poster", "StickNoBills", textColor = rgb(0xFFF3DC), highlightColor = rgb(0xFF4B4B), highlight = Highlight.COLOR, motion = Motion.POP, outline = 0.1f, size = 0.115f, wordsPerCue = 2),
+            ),
         )
+        val PRESETS = GROUPS.flatMap { it.second }
     }
 }

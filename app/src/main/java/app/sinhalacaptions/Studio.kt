@@ -18,12 +18,14 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import app.sinhalacaptions.core.Aligner
 import app.sinhalacaptions.core.Audio
 import app.sinhalacaptions.core.Caption
 import app.sinhalacaptions.core.CaptionException
 import app.sinhalacaptions.core.Cue
 import app.sinhalacaptions.core.Draft
 import app.sinhalacaptions.core.Gemini
+import app.sinhalacaptions.core.Parts
 import app.sinhalacaptions.core.Piece
 import app.sinhalacaptions.core.Project
 import app.sinhalacaptions.core.Release
@@ -31,6 +33,7 @@ import app.sinhalacaptions.core.Style
 import app.sinhalacaptions.core.Timing
 import app.sinhalacaptions.core.Topic
 import app.sinhalacaptions.core.Updates
+import app.sinhalacaptions.core.Word
 import app.sinhalacaptions.core.Words
 import app.sinhalacaptions.ui.Tab
 import kotlinx.coroutines.CancellationException
@@ -38,16 +41,18 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import java.io.File
 import java.util.UUID
 
-enum class Screen { KEY, HOME, SETUP, WORKING, NAMES, EDITOR }
+enum class Screen { HOME, SETUP, KEY, WORKING, EDITOR }
 
-/** The part of the work that Gemini is doing, for the progress screen. */
-enum class Stage { SOUND, LISTEN, TOPIC, CHECK }
+/** The parts of the work, for the progress screen. */
+enum class Stage { SOUND, LISTEN, TOPIC, CHECK, TIMING }
 
 sealed interface Export {
     data class Running(val percent: Int) : Export
@@ -89,6 +94,9 @@ class Studio(app: Application) {
 
     var stage by mutableStateOf(Stage.SOUND)
         private set
+    /** The parts that the running work has. */
+    var stages by mutableStateOf(emptyList<Stage>())
+        private set
     var stageNote by mutableStateOf("")
         private set
     var checkingKey by mutableStateOf(false)
@@ -100,8 +108,17 @@ class Studio(app: Application) {
     var fontList by mutableStateOf(fonts.all())
         private set
 
-    var key by mutableStateOf(prefs.getString("key", "").orEmpty())
+    /** The first key is used. The others are backups for when it stops working. */
+    var keys by mutableStateOf((prefs.getString("keys", null) ?: prefs.getString("key", "").orEmpty()).split('\n').filter { it.isNotEmpty() })
+        internal set
+    /** Looks that the person saved, newest first. New videos start with the first. */
+    var myStyles by mutableStateOf(runCatching { JSONArray(prefs.getString("styles", "[]")).let { a -> (0 until a.length()).map { Style.fromJson(a.getJSONObject(it)) } } }.getOrDefault(emptyList()))
         private set
+    /** True until the person has moved a caption once. */
+    var dragTip by mutableStateOf(!prefs.getBoolean("dragged", false))
+        private set
+    /** Goes on with what the person wanted to do, once there is a key. */
+    private var afterKey: (() -> Unit)? = null
     var model by mutableIntStateOf(prefs.getInt("model", 0).coerceIn(MODELS.indices))
         private set
     var tikTokGuide by mutableStateOf(prefs.getBoolean("tiktok", false))
@@ -110,12 +127,13 @@ class Studio(app: Application) {
         private set
 
     private var job: Job? = null
+    /** The one that may show its waiting on the screen. */
+    @Volatile private var asking: Gemini? = null
     private var saving: Job? = null
     private var exporter: VideoExporter? = null
     private var sound: Pair<String, ShortArray>? = null
 
     init {
-        if (key.isEmpty()) screen = Screen.KEY
         player.repeatMode = Player.REPEAT_MODE_OFF
         moveOldDraft()
         loadProjects()
@@ -138,7 +156,7 @@ class Studio(app: Application) {
     fun onShown() {
         visible = true
         Notices.clear(context)
-        if (project != null && player.playbackState == Player.STATE_IDLE) player.prepare()
+        if (project != null && export !is Export.Running && player.playbackState == Player.STATE_IDLE) player.prepare()
     }
 
     /** Gives the video decoder back to the phone, so other apps and the export can use it. */
@@ -157,19 +175,17 @@ class Studio(app: Application) {
     /** Opens the project that was open when Android closed the app, and continues what was running. */
     private fun comeBack() {
         val p = projects.find { it.id == prefs.getString("open", null) } ?: return
-        val names = prefs.getBoolean("naming", false)
         val task = prefs.getString("task", null)
         val again = prefs.getInt("again", 0)
         remember(null)
-        if (key.isEmpty()) return
         open(p) {
-            if (names && p.words.isNotEmpty()) screen = Screen.NAMES
             // Twice is enough. Work that keeps closing the app would otherwise lock the person out.
             if (task == null || again >= 2) return@open prefs.edit().putInt("again", 0).apply()
             prefs.edit().putInt("again", again + 1).apply()
             when {
                 task == "make" -> makeCaptions()
                 task == "check" -> checkCaptions()
+                task == "timing" -> matchToVoice()
                 task.startsWith("export") -> export(task.substringAfter(' ').toIntOrNull())
             }
         }
@@ -181,21 +197,56 @@ class Studio(app: Application) {
         val typed = text.trim()
         if (typed.isEmpty()) { notice = "Paste your key first."; return }
         if (typed.any { it.isWhitespace() || it.code > 126 }) { notice = "That does not look like a key. Copy only the key and paste it again."; return }
+        if (typed in keys) { notice = "This key is already saved."; return }
         if (checkingKey) return
         checkingKey = true
         scope.launch {
             try {
-                runInterruptible(Dispatchers.IO) { Gemini(typed, MODELS[model].first).checkKey() }
-                prefs.edit().putString("key", typed).apply()
-                key = typed
-                notice = "Your key works."
-                screen = Screen.HOME
+                runInterruptible(Dispatchers.IO) { Gemini(listOf(typed), listOf(MODELS[model].first), geminiUrl).checkKey() }
+                storeKeys(keys + typed)
+                val next = afterKey
+                afterKey = null
+                if (next != null) next() else notice = if (keys.size > 1) "Backup key saved." else "Your key works."
             } catch (e: CaptionException) {
                 notice = e.message
             } finally {
                 checkingKey = false
             }
         }
+    }
+
+    fun removeKey(key: String) = storeKeys(keys - key)
+
+    private fun storeKeys(next: List<String>) {
+        keys = next.take(MAX_KEYS)
+        prefs.edit().putString("keys", keys.joinToString("\n")).remove("key").apply()
+    }
+
+    fun openKeys() { screen = Screen.KEY }
+
+    fun closeKeys() {
+        afterKey = null
+        screen = if (project == null) Screen.HOME else if (project!!.words.isEmpty()) Screen.SETUP else Screen.EDITOR
+    }
+
+    fun saveMyStyle() {
+        val now = project?.style ?: return
+        val number = (myStyles.mapNotNull { it.preset.removePrefix(MINE).toIntOrNull() }.maxOrNull() ?: 0) + 1
+        val mine = now.copy(preset = "$MINE$number")
+        storeStyles(listOf(mine) + myStyles)
+        restyle { mine }
+        notice = "Saved. New videos will start with this look."
+    }
+
+    fun removeMyStyle(style: Style) = storeStyles(myStyles.filter { it.preset != style.preset })
+
+    private fun storeStyles(next: List<Style>) {
+        myStyles = next
+        prefs.edit().putString("styles", JSONArray(next.map { it.toJson() }).toString()).apply()
+    }
+
+    fun captionDragged() {
+        if (dragTip) { dragTip = false; prefs.edit().putBoolean("dragged", true).apply() }
     }
 
     fun chooseModel(index: Int) { model = index; prefs.edit().putInt("model", index).apply() }
@@ -225,6 +276,7 @@ class Studio(app: Application) {
 
     private fun file(id: String) = File(folder, "$id.json")
     fun thumbnail(id: String) = File(folder, "$id.jpg")
+    private fun parts(id: String) = File(folder, "$id.parts")
 
     private fun loadProjects() {
         projects = folder.listFiles { f -> f.extension == "json" }.orEmpty()
@@ -260,7 +312,7 @@ class Studio(app: Application) {
 
     fun saveNow() {
         val p = project ?: return
-        prefs.edit().putString("open", p.id).putBoolean("naming", screen == Screen.NAMES).apply()
+        prefs.edit().putString("open", p.id).apply()
         runCatching { store(p) }.onFailure { notice = "Your work could not be saved. The phone may be full." }
         projects = (projects.filter { it.id != p.id } + p).sortedByDescending { it.createdAt }
     }
@@ -273,7 +325,7 @@ class Studio(app: Application) {
 
     /** Removes saved captions only. The videos in the gallery are never touched. */
     fun delete(ids: Set<String>) {
-        ids.forEach { file(it).delete(); thumbnail(it).delete() }
+        ids.forEach { file(it).delete(); thumbnail(it).delete(); parts(it).delete() }
         projects = projects.filter { it.id !in ids }
     }
 
@@ -283,13 +335,20 @@ class Studio(app: Application) {
             if (read == null || read.width == 0) { notice = "This video could not be opened."; return@launch }
             // Keeps access to the video after the app is closed, so the project can be opened again.
             runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-            val style = projects.firstOrNull()?.style ?: Style()
+            val style = myStyles.firstOrNull() ?: projects.firstOrNull { it.id != SAMPLE }?.style ?: Style.PRESETS.first()
             project = Project(UUID.randomUUID().toString(), nameOf(uri), uri.toString(), System.currentTimeMillis(), read.durationMs, style = style)
             show(read)
             screen = Screen.SETUP
             saveNow()
             addPicture(uri, project!!.id)
         }
+    }
+
+    /** A short video that comes with the app, with captions already on it, for trying everything without a key. */
+    fun openSample() {
+        projects.find { it.id == SAMPLE }?.let { return open(it) }
+        val lines = SAMPLE_LINES.mapIndexed { i, text -> Caption(200L + i * 2900, 2900L + i * 2900, text) }
+        open(Project(SAMPLE, "Sample video", "android.resource://${context.packageName}/raw/sample", System.currentTimeMillis(), 9000, checked = true, words = Words.fromLines(lines), style = Style.PRESETS.first()))
     }
 
     fun open(p: Project, then: () -> Unit = {}) {
@@ -320,7 +379,7 @@ class Studio(app: Application) {
         val p = project
         // A video without captions holds nothing worth keeping.
         if (p != null && p.words.isEmpty()) delete(setOf(p.id)) else saveNow()
-        prefs.edit().remove("open").remove("naming").apply()
+        prefs.edit().remove("open").apply()
         project = null
         info = null
         sound = null
@@ -388,7 +447,19 @@ class Studio(app: Application) {
 
     private fun gemini(): Gemini {
         var why = ""
-        return Gemini(key, MODELS[model].first, geminiUrl, onWait = { why = it }, sleep = { ms ->
+        val chosen = MODELS[model].first
+        // The smaller model makes more mistakes, so it is used only when the person chooses it.
+        val others = MODELS.map { it.first }.filter { it != chosen && "lite" !in it }
+        lateinit var made: Gemini
+        made = Gemini(keys, listOf(chosen) + others, geminiUrl, onWait = { why = it }, onDeadKey = { dead ->
+            scope.launch {
+                notice = if (keys.size > 1) "One of your Gemini keys has stopped working. Going on with the next one." else null
+                storeKeys(keys - dead)
+            }
+        }, onModel = { next ->
+            val name = MODELS.first { it.first == next }.second
+            scope.launch { notice = "Today's free limit for one model is used up. Going on with $name." }
+        }, sleep = { ms ->
             val note = stageNote
             val end = SystemClock.elapsedRealtime() + ms
             hurry = false
@@ -396,97 +467,157 @@ class Studio(app: Application) {
                 while (!hurry) {
                     val left = end - SystemClock.elapsedRealtime()
                     if (left <= 0) break
+                    if (asking !== made) throw InterruptedException()
                     waiting = why
                     stageNote = "$why Trying again by itself in ${(left + 999) / 1000} s."
                     Thread.sleep(minOf(left, 1000))
                 }
             } finally {
-                waiting = null
-                stageNote = note
+                // After a stop, the screen may already belong to other work.
+                if (asking === made) {
+                    waiting = null
+                    stageNote = note
+                }
             }
         })
+        asking = made
+        return made
     }
 
     private suspend fun soundOf(p: Project): ShortArray = sound?.takeIf { it.first == p.id }?.second
         ?: runInterruptible(Dispatchers.IO) { SpeechReader.read(context, Uri.parse(p.video)) }.also { sound = p.id to it }
 
-    fun makeCaptions() = work("make", Screen.SETUP) { p ->
+    /** Everything from sound to checked captions, in one go. */
+    fun makeCaptions() = work("make", Stage.entries) { p ->
         stage = Stage.SOUND
         val pcm = soundOf(p)
         stage = Stage.LISTEN
         val pieces = Audio.split(pcm)
         val gemini = gemini()
+        val parts = Parts(parts(p.id))
         val lines = pieces.flatMapIndexed { i, piece ->
             stageNote = part(i, pieces)
-            val heard = runInterruptible(Dispatchers.IO) { gemini.listen(Audio.wav(pcm, piece), p.hint) }
-            Timing.place(heard, piece.offsetMs, piece.lengthMs)
+            runInterruptible(Dispatchers.IO) {
+                parts.lines("listen|${piece.from}|${piece.to}|${p.hint}") { Timing.place(gemini.listen(Audio.wav(pcm, piece), p.hint), piece.offsetMs, piece.lengthMs) }
+            }
         }
         if (lines.isEmpty()) throw CaptionException("No speech was found in this video.")
         change { it.copy(words = Words.fromLines(lines), checked = false) }
         stage = Stage.TOPIC
         stageNote = ""
-        val topic = runInterruptible(Dispatchers.IO) { gemini.findTopic(lines.joinToString("\n") { it.text }, p.hint) }
+        val topic = runInterruptible(Dispatchers.IO) { parts.topic("topic|${p.hint}") { gemini.findTopic(lines.joinToString("\n") { it.text }, p.hint) } }
         change { it.copy(topic = topic.summary, names = topic.words.joinToString(", ")) }
-        screen = Screen.NAMES
-        tell("Your captions are written. Check the names next.")
+        check(project!!, pcm, gemini, parts)
     }
 
-    fun checkCaptions() = work("check", Screen.NAMES) { p ->
+    /** Moves the words to the moments they are said. This happens on the phone and needs no key. */
+    fun matchToVoice() = work("timing", listOf(Stage.SOUND, Stage.TIMING)) { p ->
         stage = Stage.SOUND
-        val pcm = soundOf(p)
+        val words = timed(soundOf(p), p.words)
+        change { it.copy(words = words) }
+        screen = Screen.EDITOR
+        notice = "The words now follow the voice."
+        tell("The words now follow the voice.")
+    }
+
+    private suspend fun timed(pcm: ShortArray, words: List<Word>): List<Word> {
+        stage = Stage.TIMING
+        stageNote = ""
+        return runInterruptible(Dispatchers.Default) { Aligner.align(pcm, words) }
+    }
+
+    /** Moves all captions a little earlier or later. */
+    fun shift(ms: Long) = change { p -> p.copy(words = p.words.map { it.copy(startMs = maxOf(0, it.startMs + ms), endMs = maxOf(0, it.endMs + ms)) }) }
+
+    fun checkCaptions() = work("check", listOf(Stage.SOUND, Stage.CHECK, Stage.TIMING)) { p ->
+        stage = Stage.SOUND
+        check(p, soundOf(p), gemini(), Parts(parts(p.id)))
+    }
+
+    private suspend fun check(p: Project, pcm: ShortArray, gemini: Gemini, parts: Parts) {
         stage = Stage.CHECK
         val pieces = Audio.split(pcm)
-        val gemini = gemini()
         val topic = Topic(p.topic.trim(), p.names.split(',', '\n').map { it.trim() }.filter { it.isNotEmpty() })
         val lines = Words.toLines(p.words)
         val fixed = pieces.flatMapIndexed { i, piece ->
             stageNote = part(i, pieces)
             val end = if (i == pieces.lastIndex) Long.MAX_VALUE else piece.offsetMs + piece.lengthMs
             val own = lines.filter { it.startMs >= piece.offsetMs && it.startMs < end }
-            runInterruptible(Dispatchers.IO) { gemini.check(Audio.wav(pcm, piece), own, topic) }
+            runInterruptible(Dispatchers.IO) {
+                parts.lines("check|${piece.from}|${piece.to}|$topic|${own.map { it.text }}") { gemini.check(Audio.wav(pcm, piece), own, topic) }
+            }
         }
         val changed = fixed.zip(lines).count { (new, old) -> new.text != old.text }
-        change { it.copy(words = Words.fromLines(fixed), checked = true) }
+        val words = timed(pcm, Words.fromLines(fixed))
+        change { it.copy(words = words, checked = true) }
+        parts.clear()
         screen = Screen.EDITOR
         val unsure = fixed.count { it.doubts.isNotEmpty() }
-        notice = "Fixed $changed of ${lines.size} lines." + if (unsure > 0) " $unsure have words for you to check." else ""
+        notice = "Your captions are ready. $changed of ${lines.size} lines were corrected." + if (unsure > 0) " $unsure have words for you to check." else ""
         tell("Your captions are ready.")
     }
 
     private fun part(i: Int, all: List<Piece>) = if (all.size > 1) "Part ${i + 1} of ${all.size}" else ""
 
-    /** Runs a long step on the progress screen. If it fails or is stopped, the person goes [back]. */
-    private fun work(task: String, back: Screen, steps: suspend (Project) -> Unit) {
+    /** Runs a long step on the progress screen. If it fails or is stopped, captions made so far are kept. */
+    private fun work(task: String, parts: List<Stage>, steps: suspend (Project) -> Unit) {
         val p = project ?: return
         if (job?.isActive == true) return
+        if (keys.isEmpty() && Stage.CHECK in parts) {
+            afterKey = { work(task, parts, steps) }
+            screen = Screen.KEY
+            return
+        }
         player.pause()
+        stages = parts
+        stage = Stage.SOUND
         stageNote = ""
         screen = Screen.WORKING
         remember(task)
         WorkService.start(context)
         job = scope.launch {
-            try {
+            val problem = try {
                 steps(p)
+                null
             } catch (e: CancellationException) {
-                screen = back
                 throw e
             } catch (e: CaptionException) {
-                notice = e.message
-                screen = back
-                tell(e.message ?: "The captions could not be made.")
+                e.message ?: "The captions could not be made."
             } catch (e: Exception) {
-                notice = "Something went wrong: ${e.message ?: e.javaClass.simpleName}"
-                screen = back
-                tell("The captions could not be made.")
-            } finally {
-                remember(null)
-                prefs.edit().putInt("again", 0).apply()
-                saveNow()
+                "Something went wrong: ${e.message ?: e.javaClass.simpleName}"
+            }
+            // Nothing that ends after a stop may touch the screen any more.
+            ensureActive()
+            endWork()
+            if (problem != null) {
+                notice = problem
+                goBack()
+                tell(problem)
             }
         }
     }
 
-    fun stopWork() { job?.cancel() }
+    private fun goBack() { screen = if (project?.words.isNullOrEmpty()) Screen.SETUP else Screen.EDITOR }
+
+    private fun endWork() {
+        job = null
+        asking = null
+        waiting = null
+        stageNote = ""
+        remember(null)
+        prefs.edit().putInt("again", 0).apply()
+        saveNow()
+    }
+
+    /** Stops at once. It does not wait for Google's answer or for the sound to be read. */
+    fun stopWork() {
+        val running = job ?: return
+        val request = asking
+        endWork()
+        running.cancel()
+        goBack()
+        if (request != null) scope.launch(Dispatchers.IO) { request.stop() }
+    }
 
     // ---- Export ----
 
@@ -494,6 +625,8 @@ class Studio(app: Application) {
         val p = project ?: return
         val source = info ?: return
         player.pause()
+        // Phones have few video decoders, and the export needs them more than the preview behind it.
+        player.stop()
         export = Export.Running(0)
         saveNow()
         remember("export ${shortSide ?: ""}")
@@ -503,14 +636,13 @@ class Studio(app: Application) {
             onDone = { uri, result -> endExport(Export.Done(uri, result)); tell("Your video is ready.") },
             onError = { endExport(Export.Failed(it)); tell("The video could not be made.") })
         exporter = e
-        runCatching { e.start(Uri.parse(p.video), source, cues, p.style, shortSide) }.onFailure {
-            endExport(Export.Failed(it.message ?: "It did not start."))
-        }
+        e.start(Uri.parse(p.video), source, cues, p.style, shortSide)
     }
 
     private fun endExport(result: Export?) {
         exporter = null
         export = result
+        if (visible && project != null && player.playbackState == Player.STATE_IDLE) player.prepare()
         remember(null)
         prefs.edit().putInt("again", 0).apply()
     }
@@ -570,6 +702,13 @@ class Studio(app: Application) {
     }
 
     companion object {
+        const val MAX_KEYS = 3
+        const val MINE = "My look "
+        const val SAMPLE = "sample"
+
+        /** The captions of the sample video. They also explain what to try. */
+        private val SAMPLE_LINES = listOf("ආයුබෝවන්! මේක තමයි Akuru app එක", "මේ වචන ඇදලා ඕන තැනකට තියන්න", "දැන් style එකක් තෝරලා බලන්න")
+
         /** Models with a free tier. Each has its own free limit, so switching helps when one runs out. */
         val MODELS = listOf(
             "gemini-3.8-flash" to "Gemini 3.8 Flash",
