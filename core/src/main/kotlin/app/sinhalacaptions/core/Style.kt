@@ -37,9 +37,16 @@ data class Style(
     /** How far across the video the middle of the caption sits. */
     val across: Float = 0.5f,
     val wordsPerCue: Int = 3,
+    /** Makes the important words bigger and gives them [strongColor]. 0 means the colour of the spoken word. */
+    val strong: Boolean = true,
+    val strongColor: Int = 0,
+    val emojis: Boolean = false,
 ) {
-    /** A new preset changes the look but keeps where the person placed the captions. */
-    fun withPreset(next: Style) = next.copy(position = position, across = across)
+    /** The colour of important words. Neon light has the colour of the text, so there only the size changes. */
+    val strongInk get() = if (strongColor != 0) strongColor else if (glow > 0) textColor else highlightColor
+
+    /** A new preset changes the look but keeps where the person placed the captions, and what they switched on. */
+    fun withPreset(next: Style) = next.copy(position = position, across = across, strong = strong, emojis = emojis)
 
     fun toJson(): JSONObject = JSONObject()
         .put("preset", preset).put("font", font).put("textColor", textColor).put("highlightColor", highlightColor)
@@ -47,6 +54,7 @@ data class Style(
         .put("outlineColor", outlineColor).put("boxColor", boxColor).put("shadow", shadow).put("glow", glow.toDouble())
         .put("textColor2", textColor2).put("depth", depth.toDouble())
         .put("size", size.toDouble()).put("position", position.toDouble()).put("across", across.toDouble()).put("wordsPerCue", wordsPerCue)
+        .put("strong", strong).put("strongColor", strongColor).put("emojis", emojis)
 
     companion object {
         const val WHITE = -1
@@ -63,6 +71,7 @@ data class Style(
                 j.optDouble("size", d.size.toDouble()).toFloat(), j.optDouble("position", d.position.toDouble()).toFloat(),
                 j.optDouble("across", d.across.toDouble()).toFloat(),
                 j.optInt("wordsPerCue", d.wordsPerCue),
+                j.optBoolean("strong", d.strong), j.optInt("strongColor"), j.optBoolean("emojis"),
             )
         }
 

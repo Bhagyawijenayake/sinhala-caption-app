@@ -21,6 +21,7 @@ import androidx.media3.effect.BitmapOverlay
 import androidx.media3.effect.OverlayEffect
 import androidx.media3.effect.Presentation
 import androidx.media3.effect.StaticOverlaySettings
+import androidx.media3.transformer.AudioEncoderSettings
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.DefaultEncoderFactory
 import androidx.media3.transformer.EditedMediaItem
@@ -32,6 +33,7 @@ import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
 import androidx.media3.transformer.VideoEncoderSettings
 import app.sinhalacaptions.core.Cue
+import app.sinhalacaptions.core.Sound
 import app.sinhalacaptions.core.Style
 import app.sinhalacaptions.core.Words
 import java.io.File
@@ -87,7 +89,9 @@ class CaptionOverlay(fonts: Fonts, private val cues: List<Cue>, private val styl
         super.configure(videoSize)
         video = videoSize
         bitmap = null
-        val tallest = min(video.width, video.height) * style.size * 1.7f * 5
+        val letter = min(video.width, video.height) * style.size * if (style.strong) CaptionPainter.STRONG else 1f
+        // Up to five rows, and an emoji above or below them.
+        val tallest = letter * (1.7f * 5 + if (style.emojis) CaptionPainter.EMOJI_SIZE * 3 else 0f)
         height = min(video.height, tallest.toInt() / 2 * 2)
         top = (style.position * video.height - height / 2f).toInt().coerceIn(0, video.height - height)
         // This scale runs from 1 at the top of the picture to -1 at the bottom.
@@ -147,23 +151,28 @@ class VideoExporter(
     private fun finish() {
         transformer = null
         file.delete()
+        File(context.cacheDir, "export-sounds-${file.nameWithoutExtension}.wav").delete()
         thread.quitSafely()
     }
 
     /** [shortSide] is null to keep the original size. The size is only ever changed when the person picks one. */
-    fun start(video: Uri, info: VideoInfo, cues: List<Cue>, style: Style, shortSide: Int?) {
+    fun start(video: Uri, info: VideoInfo, cues: List<Cue>, style: Style, shortSide: Int?, sounds: List<Sound> = emptyList(), bank: SoundBank) {
         worker.post {
             if (stopped) return@post
             // Files left behind when Android closed the app in the middle.
             context.cacheDir.listFiles { f -> f.name.startsWith("export") }?.forEach { it.delete() }
-            runCatching { begin(video, info, cues, style, shortSide) }.onFailure {
+            runCatching {
+                // The extra sounds are made into one file first. Without any, the voice is copied over untouched.
+                val extra = if (sounds.isEmpty()) null else File(context.cacheDir, "export-sounds-${file.nameWithoutExtension}.wav").also { bank.render(sounds, info.durationMs, it) { stopped } }
+                if (!stopped) begin(video, info, cues, style, shortSide, extra)
+            }.onFailure {
                 finish()
                 tell { onError(it.message ?: "It did not start.") }
             }
         }
     }
 
-    private fun begin(video: Uri, info: VideoInfo, cues: List<Cue>, style: Style, shortSide: Int?) {
+    private fun begin(video: Uri, info: VideoInfo, cues: List<Cue>, style: Style, shortSide: Int?, extra: File?) {
         val effects = mutableListOf<Effect>()
         var bitrate = info.exportBitrate
         if (shortSide != null && shortSide < min(info.width, info.height)) {
@@ -175,7 +184,9 @@ class VideoExporter(
         effects += OverlayEffect(listOf(CaptionOverlay(fonts, cues, style)))
 
         val item = EditedMediaItem.Builder(MediaItem.fromUri(video)).setEffects(Effects(emptyList(), effects)).build()
-        val composition = Composition.Builder(EditedMediaItemSequence.Builder(item).build())
+        val sequences = listOfNotNull(EditedMediaItemSequence.Builder(item).build(),
+            extra?.let { EditedMediaItemSequence.Builder(EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(it))).build()).build() })
+        val composition = Composition.Builder(sequences)
             // Captions can't be drawn on HDR colours, so HDR videos are converted to standard colours.
             .setHdrMode(
                 if (info.hdr) Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL else Composition.HDR_MODE_KEEP_HDR
@@ -184,6 +195,7 @@ class VideoExporter(
         // Without fallback the export fails instead of quietly lowering the size or quality.
         val encoders = DefaultEncoderFactory.Builder(context)
             .setRequestedVideoEncoderSettings(VideoEncoderSettings.Builder().setBitrate(bitrate).build())
+            .setRequestedAudioEncoderSettings(AudioEncoderSettings.Builder().setBitrate(160_000).build())
             .setEnableFallback(shortSide != null)
             .build()
         val t = Transformer.Builder(context).setLooper(thread.looper).setEncoderFactory(encoders)

@@ -16,13 +16,21 @@ data class Project(
     val checked: Boolean = false,
     val words: List<Word> = emptyList(),
     val style: Style = Style(),
+    val sounds: List<Sound> = emptyList(),
+    /** Whether the sounds that match the words are heard. */
+    val autoSounds: Boolean = false,
+    /** True once important words, emojis and sounds have been suggested for these words. */
+    val decorated: Boolean = false,
 ) {
+    val heard get() = sounds.filter { !it.auto || autoSounds }
+
     fun toJson(): String = JSONObject()
         .put("id", id).put("name", name).put("video", video).put("createdAt", createdAt).put("durationMs", durationMs)
         .put("hint", hint).put("topic", topic).put("names", names).put("checked", checked).put("style", style.toJson())
         .put("words", JSONArray(words.map {
-            JSONArray().put(it.text).put(it.startMs).put(it.endMs).put(it.line).put(it.unsure)
+            JSONArray().put(it.text).put(it.startMs).put(it.endMs).put(it.line).put(it.unsure).put(it.strong).put(it.emoji)
         }))
+        .put("sounds", JSONArray(sounds.map { it.toJson() })).put("autoSounds", autoSounds).put("decorated", decorated)
         .toString()
 
     companion object {
@@ -33,9 +41,10 @@ data class Project(
                 j.getString("id"), j.getString("name"), j.getString("video"), j.getLong("createdAt"), j.getLong("durationMs"),
                 j.optString("hint"), j.optString("topic"), j.optString("names"), j.optBoolean("checked"),
                 (0 until words.length()).map { i ->
-                    words.getJSONArray(i).let { Word(it.getString(0), it.getLong(1), it.getLong(2), it.getInt(3), it.getBoolean(4)) }
+                    words.getJSONArray(i).let { Word(it.getString(0), it.getLong(1), it.getLong(2), it.getInt(3), it.getBoolean(4), it.optBoolean(5), it.optString(6)) }
                 },
                 Style.fromJson(j.getJSONObject("style")),
+                j.optJSONArray("sounds")?.objects().orEmpty().map(Sound::fromJson), j.optBoolean("autoSounds"), j.optBoolean("decorated"),
             )
         }
     }

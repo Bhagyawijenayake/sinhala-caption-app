@@ -8,6 +8,14 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Base64
 
+/** True for one emoji and nothing else. */
+fun isEmoji(text: String): Boolean {
+    val points = text.codePoints().toArray()
+    return points.size in 1..8 && points.any { it >= 0x2190 } && points.all {
+        it >= 0x1F000 || it in 0x2190..0x2BFF || it == 0x200D || it == 0xFE0F || it == 0x20E3 || (points.last() == 0x20E3 && it in 0x23..0x39)
+    }
+}
+
 /** An error whose message can be shown to the person as it is. */
 class CaptionException(message: String) : Exception(message)
 
@@ -24,6 +32,8 @@ class Gemini(
     private val onWait: (String) -> Unit = {},
     private val onDeadKey: (String) -> Unit = {},
     private val onModel: (String) -> Unit = {},
+    /** False gives up after one short wait when Google is busy. */
+    private val patient: Boolean = true,
 ) {
     private var key = keys.first()
     private var model = models.first()
@@ -64,6 +74,19 @@ class Gemini(
             if (text.isEmpty()) line.copy(doubts = Words.split(line.text))
             else line.copy(text = text, doubts = fixed.getValue(i).optJSONArray("doubts")?.strings().orEmpty())
         }
+    }
+
+    /** Step 4: suggests important words, emojis and sounds. Only the text is sent. Anything odd in the answer is left out. */
+    fun suggest(words: List<Word>, topic: Topic): Extras {
+        val answer = ask(Prompts.extras(words, topic), null, Prompts.extrasSchema)
+        fun list(name: String) = answer.optJSONArray(name)?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it) } }.orEmpty().filter { it.optInt("id", -1) in words.indices }
+        val strong = answer.optJSONArray("strong")?.let { a -> (0 until a.length()).map { a.optInt(it, -1) } }.orEmpty().filter { it in words.indices }
+        return Extras(
+            // When nearly every word stands out, none does.
+            if (strong.size > words.size / 2 + 1) emptySet() else strong.toSet(),
+            list("emojis").associate { it.getInt("id") to it.optString("emoji").trim() }.filterValues(::isEmoji),
+            list("sounds").associate { it.getInt("id") to it.optString("sound") }.filterValues { it in Effects.byId },
+        )
     }
 
     /** Asks Google whether the key works. This does not use up any of the free caption limit. */
@@ -131,6 +154,7 @@ class Gemini(
                     continue
                 }
             }
+            if (!patient && busyTries >= 1) throw CaptionException("Google is busy. Please try again later.")
             val waitMs = waitFor(code, text, busyTries++)
             val why = when (code) {
                 0 -> "No connection"

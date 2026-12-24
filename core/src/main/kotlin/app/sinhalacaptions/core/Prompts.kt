@@ -52,6 +52,26 @@ Caption lines:
 $numbered"""
     }
 
+    fun extras(words: List<Word>, topic: Topic): String {
+        val lines = JSONArray()
+        words.withIndex().groupBy { it.value.line }.toSortedMap().values.forEach { line -> lines.put(line.joinToString(" ") { "${it.index}:${it.value.text}" }) }
+        val sounds = Effects.byId.values.joinToString("\n") { "- ${it.id}: ${it.use}" }
+        val some = words.size / 12 + 1
+        return """These are the captions of a short video in Sinhala and English. Each word has its number in front. Suggest small touches that make the captions livelier, like a good video editor would.
+
+Video topic: ${topic.summary}
+
+1. "strong": the numbers of the words that carry the message, such as names, numbers, results, strong feelings and surprises. About one word in every six, never small words such as එක, සහ, මේ, a or the, and never two in a row unless they belong to one name.
+2. "emojis": at most $some words for which one emoji clearly shows the meaning. Exactly one emoji each. No emoji for sad news, deaths, illness or accidents.
+3. "sounds": at most $some words where a short sound effect clearly fits what is said at that moment, using the sound names below. The meaning of the whole sentence counts, not only the word. No funny or happy sounds in serious or sad parts. Leave the list empty if none fit.
+
+Sound names:
+$sounds
+
+Captions:
+${(0 until lines.length()).joinToString("\n") { lines.getString(it) }}"""
+    }
+
     private fun hintLine(hint: String) =
         if (hint.isBlank()) "" else "\nThe person who made the video says this about its topic, names and words: ${hint.trim()}\n"
 
@@ -66,6 +86,11 @@ $numbered"""
 
     val linesSchema = obj("lines" to list(obj("start" to type("NUMBER"), "end" to type("NUMBER"), "text" to type("STRING"))))
     val topicSchema = obj("topic" to type("STRING"), "words" to list(type("STRING")))
+    val extrasSchema = obj(
+        "strong" to list(type("INTEGER")),
+        "emojis" to list(obj("id" to type("INTEGER"), "emoji" to type("STRING"))),
+        "sounds" to list(obj("id" to type("INTEGER"), "sound" to type("STRING").put("enum", JSONArray(Effects.byId.keys)))),
+    )
     val checkSchema = obj(
         "lines" to list(obj("id" to type("INTEGER"), "text" to type("STRING"), "doubts" to list(type("STRING"))))
     )

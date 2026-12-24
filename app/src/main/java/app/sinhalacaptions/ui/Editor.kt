@@ -1,6 +1,8 @@
 package app.sinhalacaptions.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.foundation.Canvas
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts.OpenDocument
 import androidx.compose.animation.AnimatedContent
@@ -128,7 +130,7 @@ fun rememberPlayback(studio: Studio): Playback {
     return remember { Playback(time, playing) }
 }
 
-enum class Tab(val label: String) { STYLE("Styles"), TEXT("Text"), WORDS("Captions"), NAMES("Names") }
+enum class Tab(val label: String) { STYLE("Styles"), TEXT("Text"), WORDS("Captions"), SOUNDS("Sounds"), NAMES("Names") }
 
 @Composable
 fun EditorScreen(studio: Studio) {
@@ -149,7 +151,7 @@ fun EditorScreen(studio: Studio) {
                 Tab.entries.forEach { t ->
                     val back by animateColorAsState(if (t == tab) ClayHigh else Clay, label = "tab")
                     Box(Modifier.weight(1f).height(48.dp).clip(RoundedCornerShape(16.dp)).background(back).clickable(role = Role.Tab) { studio.tab = t }, Alignment.Center) {
-                        Text(t.label, color = if (t == tab) Flame else Sand, style = MaterialTheme.typography.titleSmall, maxLines = 1)
+                        Text(t.label, color = if (t == tab) Flame else Sand, style = MaterialTheme.typography.labelMedium, maxLines = 1)
                     }
                 }
             }
@@ -161,6 +163,7 @@ fun EditorScreen(studio: Studio) {
                     Tab.STYLE -> StylesTab(studio, p.style)
                     Tab.TEXT -> TextTab(studio, p.style)
                     Tab.WORDS -> WordsTab(studio, playback)
+                    Tab.SOUNDS -> SoundsTab(studio, playback)
                     Tab.NAMES -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp, 12.dp)) {
                         NamesFields(studio)
                         Text("Checking again listens to the whole video once more and corrects the captions.", Modifier.padding(vertical = 14.dp), Sand, style = MaterialTheme.typography.bodyMedium)
@@ -181,7 +184,14 @@ private fun Transport(studio: Studio, playback: Playback) {
     val now by remember { derivedStateOf { playback.time.value / 100 * 100 } }
     Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         IconButton({ studio.togglePlay() }) { Icon(if (playback.playing) Glyphs.Pause else Icons.Filled.PlayArrow, if (playback.playing) "Pause" else "Play", Modifier.size(28.dp), Cream) }
-        Slider(now.toFloat().coerceIn(0f, length.toFloat()), { studio.player.seekTo(it.toLong()) }, Modifier.weight(1f), valueRange = 0f..length.toFloat())
+        Box(Modifier.weight(1f)) {
+            Slider(now.toFloat().coerceIn(0f, length.toFloat()), { studio.player.seekTo(it.toLong()) }, valueRange = 0f..length.toFloat())
+            // A small mark under the line for every sound.
+            val sounds = studio.project?.heard.orEmpty()
+            Canvas(Modifier.fillMaxWidth().height(4.dp).align(Alignment.BottomCenter)) {
+                sounds.forEach { drawCircle(if (it.auto) Sun else Flame, 2.dp.toPx(), Offset(size.width * (it.atMs / length.toFloat()).coerceIn(0f, 1f), size.height / 2)) }
+            }
+        }
         Text("${clock(now)} / ${clock(length)}", Modifier.padding(horizontal = 10.dp), Sand, style = MaterialTheme.typography.labelMedium)
         if (TikTok.fits(info.width, info.height)) {
             val on = studio.tikTokGuide
@@ -249,6 +259,13 @@ private fun TextTab(studio: Studio, style: Style) {
         Group("Words at a time") {
             Choices((0..6).toList(), style.wordsPerCue, { if (it == Words.AUTO) "Auto" else "$it" }) { n -> set { it.copy(wordsPerCue = n) } }
         }
+        Group("Important words") {
+            SwitchLine("Bigger, in their own colour", style.strong, studio::useStrongWords)
+            AnimatedVisibility(style.strong) { Box(Modifier.padding(top = 8.dp)) { Colours(style.strongInk) { c -> set { it.copy(strongColor = c) } } } }
+        }
+        // Videos captioned with an older version do not have these yet.
+        if (studio.project?.decorated == false) BigButton("Find important words", Modifier.fillMaxWidth().padding(16.dp, 10.dp), quiet = true, onClick = studio::decorate)
+        Group("Emojis") { SwitchLine("Show emojis that fit the words", style.emojis, studio::useEmojis) }
         Group("Font") {
             LazyRow(contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(studio.fontList, key = { it.id }) { font -> FontCard(studio, font, style.font == font.id) { set { it.copy(font = font.id) } } }
@@ -423,6 +440,19 @@ private fun CueRow(studio: Studio, cue: Cue, current: Boolean, editing: Boolean,
                 }, Modifier.weight(1f).clickable(onClickLabel = "Change the words", onClick = onEdit).padding(6.dp, 18.dp, 14.dp, 18.dp), Cream, style = MaterialTheme.typography.bodyLarge)
                 if (doubtful) IconButton({ studio.confirmCue(cue) }) { Icon(Icons.Filled.Check, "These words are right", tint = Sun) }
             }
+        }
+        if (editing) Touches(studio, cue)
+    }
+}
+
+/** Makes single words stand out, and takes emojis away. */
+@Composable
+private fun Touches(studio: Studio, cue: Cue) {
+    Column(Modifier.padding(start = 14.dp, bottom = 12.dp)) {
+        Text("Tap a word to make it stand out", Modifier.padding(bottom = 6.dp), Sand, style = MaterialTheme.typography.bodySmall)
+        Row(Modifier.horizontalScroll(rememberScrollState()).padding(end = 14.dp), Arrangement.spacedBy(8.dp)) {
+            cue.words.forEachIndexed { i, w -> Choice(w.text, w.strong) { studio.changeWord(cue.first + i) { it.copy(strong = !it.strong) } } }
+            cue.words.forEachIndexed { i, w -> if (w.emoji.isNotEmpty()) Choice("${w.emoji}  ✕", false) { studio.changeWord(cue.first + i) { it.copy(emoji = "") } } }
         }
     }
 }

@@ -128,7 +128,7 @@ class PhoneTest {
         tools.runOnMainSync {
             VideoExporter(context, fonts, {}, { u, i -> saved = u to i; done.countDown() }, { error = it; done.countDown() }).start(
                 clip, info, Words.group(Words.fromLines(listOf(Caption(0, 1000, "අද උදේ ඉඳන්"), Caption(1000, 1800, "වෙච්ච video මං"))), 3),
-                Style.PRESETS.first { it.preset == "Neon cyan" }.copy(position = 0.3f, across = 0.45f), null,
+                Style.PRESETS.first { it.preset == "Neon cyan" }.copy(position = 0.3f, across = 0.45f), null, bank = SoundBank(context),
             )
         }
         assertTrue("export finished in time", done.await(9, TimeUnit.MINUTES))
@@ -146,6 +146,72 @@ class PhoneTest {
         assertEquals(info.width to info.height, out.width to out.height)
         assertEquals(info.durationMs.toDouble(), out.durationMs.toDouble(), 150.0)
         assertEquals(info.fps, out.fps, 1f)
+    }
+
+    /** Important words and emojis in several looks, with captions near the edges too. */
+    @Test fun drawsImportantWordsAndEmojis() {
+        val b = Bitmap.createBitmap(1080, 4 * 420, Bitmap.Config.ARGB_8888).apply { eraseColor(0xFF33414A.toInt()) }
+        val painter = CaptionPainter(fonts)
+        val words = cue("අද ලස්සන video එකක්").words.mapIndexed { i, w -> w.copy(strong = i == 1, emoji = if (i == 1) "😍" else "") }
+        val cue = Cue(0, words, 2000)
+        listOf(Style.PRESETS[0], Style.PRESETS.first { it.preset == "Neon cyan" }, Style.PRESETS[5], Style.PRESETS[9]).forEachIndexed { r, look ->
+            listOf(0.6f, 0.05f).forEachIndexed { c, place ->
+                Canvas(b).apply { translate(c * 540f, r * 420f); clipRect(0, 0, 530, 410)
+                    painter.draw(this, cue, 900, look.copy(size = 0.13f, position = place, emojis = true), 530, 410) }
+            }
+        }
+        save(b, "strong")
+    }
+
+    private fun level(samples: ShortArray, from: Double, to: Double) =
+        samples.toList().subList((from * 16000).toInt(), minOf(samples.size, (to * 16000).toInt())).let { l -> kotlin.math.sqrt(l.sumOf { it.toDouble() * it } / l.size) }
+
+    /** Adds sounds the way a person does, plays them, and finds them in the saved video. */
+    @Test fun addsSoundsAndExportsThem() {
+        val a = open()
+        val studio = a.studio
+        reset(studio)
+        ui { studio.openWith(clip, lines); studio.addEffect(app.sinhalacaptions.core.Effects.byId.getValue("tada"), 900); studio.tab = Tab.SOUNDS }
+        val own = File(context.cacheDir, "My ding.ogg")
+        context.assets.open("sounds/ding.ogg").use { i -> own.outputStream().use { i.copyTo(it) } }
+        ui { studio.addOwnSound(Uri.fromFile(own), 300) }
+        waitFor("the own sound is added") { studio.project!!.sounds.size == 2 }
+        val mine = studio.project!!.sounds.first()
+        assertTrue(mine.own && mine.atMs == 300L)
+        a.photo("7-sounds")
+        ui { studio.player.seekTo(0); studio.player.play() }
+        SystemClock.sleep(6_000)
+        ui { studio.player.pause(); studio.changeSound(mine.id) { it.copy(atMs = 400) }; studio.removeSound(mine.id) }
+        assertEquals("tada", studio.project!!.sounds.single().effect)
+        val before = SpeechReader.read(context, clip)
+        ui { studio.export(720) }
+        waitFor("the export finishes", 500) { studio.export !is Export.Running }
+        val done = studio.export as? Export.Done ?: throw AssertionError("${studio.export}")
+        val after = SpeechReader.read(context, done.video)
+        println("levels before ${level(before, 0.1, 0.7)} ${level(before, 1.1, 1.7)} after ${level(after, 0.1, 0.7)} ${level(after, 1.1, 1.7)}")
+        assertEquals("the voice stays as loud", level(before, 0.1, 0.7), level(after, 0.1, 0.7), level(before, 0.1, 0.7) * 0.15)
+        assertTrue("the sound is in the video", level(after, 1.1, 1.7) > level(before, 1.1, 1.7) * 1.05)
+        assertEquals(2000.0, done.info.durationMs.toDouble(), 200.0)
+        context.contentResolver.openInputStream(done.video)!!.use { i -> File(context.getExternalFilesDir(null), "sounds.mp4").outputStream().use { i.copyTo(it) } }
+        context.contentResolver.delete(done.video, null, null)
+        reset(studio)
+    }
+
+    /** A video without any sound of its own can still get sound effects. */
+    @Test fun addsSoundsToASilentVideo() {
+        val silent = Uri.fromFile(File(context.cacheDir, "silent.mp4").also { f -> tools.context.assets.open("silent.mp4").use { i -> f.outputStream().use { i.copyTo(it) } } })
+        val a = open()
+        val studio = a.studio
+        reset(studio)
+        ui { studio.openWith(silent, lines); studio.addEffect(app.sinhalacaptions.core.Effects.byId.getValue("tada"), 900); studio.export(720) }
+        waitFor("the export finishes", 500) { studio.export !is Export.Running }
+        val done = studio.export as? Export.Done ?: throw AssertionError("${studio.export}")
+        val after = SpeechReader.read(context, done.video)
+        println("silent levels ${level(after, 0.1, 0.6)} ${level(after, 1.0, 1.7)} ${done.info}")
+        assertTrue(level(after, 0.1, 0.6) < 30 && level(after, 1.0, 1.7) > 300)
+        assertEquals(2000.0, done.info.durationMs.toDouble(), 200.0)
+        context.contentResolver.delete(done.video, null, null)
+        reset(studio)
     }
 
     /** The usual way to open a screen waits until nothing moves, which never happens with running caption samples. */
@@ -287,6 +353,13 @@ class PhoneTest {
         waitFor("the app waits to try again") { studio.waiting != null }
         stopNow("wait")
 
+        // The captions exist already when emojis and sounds are asked for, so a stop goes back to them.
+        ui { studio.leave(); studio.openWith(clip, lines); studio.useEmojis(true) }
+        waitFor("emojis are asked for") { studio.waiting != null }
+        assertEquals(app.sinhalacaptions.Stage.EXTRAS, studio.stage)
+        ui { studio.stopWork(); assertEquals(Screen.EDITOR, studio.screen); assertEquals(6, studio.project!!.words.size) }
+        a.photo("8-stopped")
+
         ui { studio.geminiUrl = app.sinhalacaptions.core.Gemini.GOOGLE }
         reset(studio)
     }
@@ -341,6 +414,7 @@ class PhoneTest {
             200 to answer("""{"lines":[{"start":0.1,"end":1.6,"text":"මේ film එක පට්ට"}]}"""),
             200 to answer("""{"topic":"A film","words":["Film"]}"""),
             200 to answer("""{"lines":[{"id":0,"text":"මේ film එක පට්ට ලස්සනයි","doubts":[]}]}"""),
+            200 to answer("""{"strong":[3],"emojis":[{"id":1,"emoji":"🎬"}],"sounds":[{"id":3,"sound":"tada"}]}"""),
         ))
         val server = java.net.ServerSocket(0)
         kotlin.concurrent.thread(isDaemon = true) {
@@ -374,6 +448,10 @@ class PhoneTest {
         waitFor("the captions are made", 180) { studio.screen == Screen.EDITOR }
         assertEquals("මේ film එක පට්ට ලස්සනයි", studio.project!!.words.joinToString(" ") { it.text })
         assertEquals("A film", studio.project!!.topic)
+        assertTrue("important word", studio.project!!.words[3].strong)
+        assertEquals("🎬", studio.project!!.words[1].emoji)
+        assertEquals("tada", studio.project!!.sounds.single().effect)
+        assertTrue("sounds stay off until they are wanted", studio.project!!.heard.isEmpty())
         waitFor("the service stops") { !service() }
         ui { val id = studio.project!!.id; studio.geminiUrl = app.sinhalacaptions.core.Gemini.GOOGLE; studio.leave(); studio.delete(setOf(id)) }
     }

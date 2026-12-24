@@ -83,8 +83,36 @@ class CoreTest {
     }
 
     @Test fun projectsComeBackTheSame() {
-        val p = Project("1", "n", "content://v", 5, 6000, "h", "t", "a, b", true, spoken, Style.PRESETS[2].copy(across = 0.4f))
+        val p = Project("1", "n", "content://v", 5, 6000, "h", "t", "a, b", true, spoken.map { it.copy(strong = it.line == 1, emoji = "🎬") }, Style.PRESETS[2].copy(across = 0.4f, strong = false, strongColor = 7, emojis = true),
+            listOf(Sound(3, "ding", "Ding", 900, 0.5f, 1064, true), Sound(4, "/files/a.m4a", "a", 100, 1f, 60, false)), autoSounds = true, decorated = true)
+        assertEquals(listOf(900L, 100L), p.heard.map { it.atMs }); assertEquals(1, p.copy(autoSounds = false).heard.size)
         assertEquals(p, Project.fromJson(p.toJson()))
+    }
+
+    @Test fun suggestsImportantWordsEmojisAndSounds(): Unit = withServer(200 to answer(JSONObject("""{"strong":[0,3,99],
+        "emojis":[{"id":3,"emoji":"🎓"},{"id":4,"emoji":"yes"},{"id":-1,"emoji":"🎬"}],
+        "sounds":[{"id":3,"sound":"tada"},{"id":4,"sound":"clap"},{"id":7,"sound":"camera"},{"id":8,"sound":"bang"}]}""")), 503 to "{}") { url, seen ->
+        val gemini = Gemini(listOf("k"), listOf("m"), url, sleep = {}, patient = false)
+        val extras = gemini.suggest(spoken, Topic("exam results", emptyList()))
+        assertEquals(Extras(setOf(0, 3), mapOf(3 to "🎓"), mapOf(3 to "tada", 4 to "clap", 7 to "camera")), extras)
+        assertTrue(seen[0].toString().contains("3:A/L") && !seen[0].toString().contains("inlineData"))
+
+        val mine = Sound(5, "boom", "Boom", 50, 1f, 1693, false)
+        val old = Sound(6, "ding", "Ding", 60, 1f, 1064, true)
+        val p = Effects.apply(Project("1", "n", "v", 0, 6000, words = spoken, sounds = listOf(mine, old)), extras)
+        assertEquals(listOf("boom", "tada", "camera"), p.sounds.map { it.effect }) // The clap came too soon after the ta-da.
+        assertEquals(spoken[3].startMs, p.sounds[1].atMs)
+        assertEquals("🎓", p.words[3].emoji); assertTrue(p.words[0].strong)
+        val later = p.words.map { it.copy(startMs = it.startMs + 300) }
+        assertEquals(listOf(50L, spoken[3].startMs + 300, spoken[7].startMs + 300), Effects.follow(p.sounds, p.words, later).map { it.atMs })
+
+        // This is a nice extra, so it does not make anyone wait long.
+        assertFailsWith<CaptionException> { gemini.suggest(spoken, Topic("", emptyList())) }; Unit
+    }
+
+    @Test fun knowsWhatAnEmojiIs() {
+        for (e in listOf("🎬", "❤️", "👨‍👩‍👧", "🇱🇰", "1️⃣", "⏰")) assertTrue(isEmoji(e), e)
+        for (e in listOf("", "a", "අ", "12", "🎬a", "🎬 🎬")) assertFalse(isEmoji(e), e)
     }
 
     @Test fun splitsAtQuietMoment() {

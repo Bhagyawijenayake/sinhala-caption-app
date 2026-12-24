@@ -26,8 +26,8 @@ import kotlin.math.pow
  * so what the person sees while editing is what they get.
  */
 class CaptionPainter(private val fonts: Fonts) {
-    private class Placed(val text: String, val left: Float, val baseline: Float, val width: Float)
-    private data class Key(val words: List<String>, val font: String, val size: Float, val outline: Float, val marker: Boolean, val width: Int, val height: Int)
+    private class Placed(val text: String, val left: Float, val baseline: Float, val width: Float, val scale: Float)
+    private data class Key(val words: List<String>, val strong: List<Boolean>, val font: String, val size: Float, val outline: Float, val marker: Boolean, val width: Int, val height: Int)
     private class Layout(val size: Float, val words: List<Placed>, val width: Float, val height: Float, val ascent: Float, val descent: Float)
 
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG)
@@ -36,6 +36,7 @@ class CaptionPainter(private val fonts: Fonts) {
         strokeJoin = Paint.Join.ROUND
     }
     private val glow = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val face = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
     private val shape = Paint(Paint.ANTI_ALIAS_FLAG)
     private var key: Key? = null
     private var layout: Layout? = null
@@ -90,8 +91,12 @@ class CaptionPainter(private val fonts: Fonts) {
             canvas.drawBitmap(lightFor(l, style, shown), null,
                 RectF(-l.width / 2 - margin, -l.height / 2 - margin, l.width / 2 + margin, l.height / 2 + margin), lightPaint)
         }
+        if (style.emojis) emoji(canvas, cue, active, timeMs, l, cy, alpha)
         l.words.forEachIndexed { i, word ->
             if (i >= shown) return@forEachIndexed
+            val strong = style.strong && cue.words[i].strong
+            val plain = if (strong) style.strongInk else style.textColor
+            for (paint in listOf(fill, edge, glow)) paint.textSize = l.size * word.scale
             val on = i == active && style.highlight != Highlight.NONE
             // The highlight eases in over a moment instead of jumping from word to word.
             val step = if (on) ((timeMs - cue.words[i].startMs) / WORD_MS.toFloat()).coerceIn(0f, 1f) else 0f
@@ -165,12 +170,12 @@ class CaptionPainter(private val fonts: Fonts) {
                 canvas.drawText(letters, word.left, word.baseline, edge)
             }
             val lit = when (style.highlight) {
-                Highlight.COLOR, Highlight.GROW -> mix(style.textColor, style.highlightColor, rise)
-                Highlight.MARKER -> mix(style.textColor, readableOn(style.highlightColor), rise)
-                Highlight.GLOW -> mix(style.textColor, mix(style.highlightColor, Color.WHITE, 0.55f), rise)
-                else -> style.textColor
+                Highlight.COLOR, Highlight.GROW -> mix(plain, style.highlightColor, rise)
+                Highlight.MARKER -> mix(plain, readableOn(style.highlightColor), rise)
+                Highlight.GLOW -> mix(plain, mix(style.highlightColor, Color.WHITE, 0.55f), rise)
+                else -> plain
             }
-            text(canvas, word, letters, if (on) lit else style.textColor, alpha)
+            text(canvas, word, letters, if (on) lit else plain, alpha, oneColour = strong && style.strongInk != style.textColor)
             if (style.motion == Motion.TYPE && i == active && letters != word.text) {
                 shape.color = style.textColor
                 val x = word.left + fill.measureText(letters) + l.size * 0.05f
@@ -201,14 +206,32 @@ class CaptionPainter(private val fonts: Fonts) {
             glow.color = color
             glow.alpha = strength
             glow.maskFilter = BlurMaskFilter(l.size * blur, BlurMaskFilter.Blur.NORMAL)
-            l.words.take(count).forEach { c.drawText(it.text, it.left, it.baseline, glow) }
+            l.words.take(count).forEach { glow.textSize = l.size * it.scale; c.drawText(it.text, it.left, it.baseline, glow) }
         }
         light = made
         lightKey = wanted
         return made
     }
 
-    private fun text(canvas: Canvas, word: Placed, letters: String, color: Int, alpha: Float) {
+    /** The emoji of the word that was spoken last, above the caption, or below it when there is no room above. */
+    private fun emoji(canvas: Canvas, cue: Cue, active: Int, timeMs: Long, l: Layout, middle: Float, alpha: Float) {
+        val word = cue.words.take(active + 1).lastOrNull { it.emoji.isNotEmpty() && timeMs >= it.startMs } ?: return
+        val t = ((timeMs - word.startMs) / EMOJI_MS.toFloat()).coerceIn(0f, 1f)
+        face.textSize = l.size * EMOJI_SIZE
+        face.alpha = (255 * alpha * min(1f, t * 3)).toInt()
+        val tall = face.textSize * 1.15f
+        val y = if (middle - l.height / 2 - tall > 0) -l.height / 2 - tall / 2 else l.height / 2 + tall / 2
+        val scale = 0.4f + 0.6f * overshoot(t)
+        canvas.save()
+        canvas.translate(0f, y)
+        canvas.scale(scale, scale)
+        canvas.drawText(word.emoji, 0f, -(face.ascent() + face.descent()) / 2, face)
+        canvas.restore()
+    }
+
+    private fun text(canvas: Canvas, word: Placed, letters: String, color: Int, alpha: Float, oneColour: Boolean = false) {
+        val both = fill.shader
+        if (oneColour) fill.shader = null
         fill.color = color
         fill.alpha = (Color.alpha(color) * alpha).toInt()
         // A shader is placed from the top of the drawing, so the line is moved there instead of the letters.
@@ -216,17 +239,19 @@ class CaptionPainter(private val fonts: Fonts) {
         canvas.translate(word.left, word.baseline)
         canvas.drawText(letters, 0f, 0f, fill)
         canvas.restore()
+        fill.shader = both
     }
 
     /** Places the words around the middle of the caption, on as many rows as they need. */
     private fun layoutFor(cue: Cue, style: Style, width: Int, height: Int): Layout {
-        val wanted = Key(cue.words.map { it.text }, style.font, style.size, style.outline, style.highlight == Highlight.MARKER, width, height)
+        val wanted = Key(cue.words.map { it.text }, cue.words.map { style.strong && it.strong }, style.font, style.size, style.outline, style.highlight == Highlight.MARKER, width, height)
         layout?.let { if (key == wanted) return it }
         fill.typeface = fonts.typeface(style.font)
         var size = min(width, height) * style.size
         fill.textSize = size
         val room = width * 0.88f
-        val widest = wanted.words.maxOf { fill.measureText(it) }
+        val scales = wanted.strong.map { if (it) STRONG else 1f }
+        val widest = wanted.words.indices.maxOf { fill.measureText(wanted.words[it]) * scales[it] }
         if (widest > room) { size *= room / widest; fill.textSize = size }
 
         // Some fonts have a very narrow space, which makes Sinhala words run together.
@@ -234,7 +259,7 @@ class CaptionPainter(private val fonts: Fonts) {
             size * style.outline * 0.6f + if (wanted.marker) size * 0.12f else 0f
         val rows = mutableListOf(mutableListOf<Int>())
         var used = 0f
-        val widths = wanted.words.map { fill.measureText(it) }
+        val widths = wanted.words.mapIndexed { i, it -> fill.measureText(it) * scales[i] }
         widths.forEachIndexed { i, w ->
             if (used > 0 && used + space + w > room) { rows += mutableListOf<Int>(); used = 0f }
             used += if (used > 0) space + w else w
@@ -244,12 +269,15 @@ class CaptionPainter(private val fonts: Fonts) {
         val (above, below) = fonts.heights(style.font)
         val ascent = size * max(above, -1.15f)
         val descent = size * min(below, 0.42f)
-        val rowHeight = (descent - ascent) * 1.04f
-        val totalHeight = rowHeight * rows.size
+        // A row with a bigger word is as tall as that word.
+        val rowScales = rows.map { row -> row.maxOf { scales[it] } }
+        val rowHeights = rowScales.map { (descent - ascent) * 1.04f * it }
+        val totalHeight = rowHeights.sum()
+        val rowTops = rowHeights.runningFold(0f) { a, b -> a + b }
         val rowWidths = rows.map { row -> row.sumOf { widths[it].toDouble() }.toFloat() + space * (row.size - 1) }
         val placed = rows.flatMapIndexed { r, row ->
             var x = -rowWidths[r] / 2
-            row.map { i -> Placed(wanted.words[i], x, -totalHeight / 2 + rowHeight * r - ascent, widths[i]).also { x += widths[i] + space } }
+            row.map { i -> Placed(wanted.words[i], x, -totalHeight / 2 + rowTops[r] - ascent * rowScales[r], widths[i], scales[i]).also { x += widths[i] + space } }
         }
         return Layout(size, placed, rowWidths.max(), totalHeight, ascent, descent).also { layout = it; key = wanted }
     }
@@ -259,6 +287,10 @@ class CaptionPainter(private val fonts: Fonts) {
         private const val WORD_MS = 130
         private const val WORD_POP_MS = 190
         private const val STAGGER_MS = 70
+        private const val EMOJI_MS = 260
+        const val EMOJI_SIZE = 1.55f
+        /** How much bigger important words are. */
+        const val STRONG = 1.28f
 
         /** The part of a word that has been typed. Letters stay together with their signs, so Sinhala never looks broken. */
         fun typed(text: String, word: Word, timeMs: Long): String {
@@ -292,6 +324,7 @@ class CaptionPainter(private val fonts: Fonts) {
         /** True while something in the caption is moving, so the next frame will look different. */
         fun moving(cue: Cue, timeMs: Long, style: Style): Boolean {
             if (style.highlight == Highlight.FILL) return true
+            if (style.emojis && cue.words.any { it.emoji.isNotEmpty() && timeMs - it.startMs in 0..EMOJI_MS + 40L }) return true
             if (style.motion == Motion.FLICKER && timeMs - cue.startMs <= 400) return true
             val spoken = cue.words[cue.activeWord(timeMs)]
             val since = timeMs - cue.startMs

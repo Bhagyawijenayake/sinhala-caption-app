@@ -24,11 +24,15 @@ import app.sinhalacaptions.core.Caption
 import app.sinhalacaptions.core.CaptionException
 import app.sinhalacaptions.core.Cue
 import app.sinhalacaptions.core.Draft
+import app.sinhalacaptions.core.Effect
+import app.sinhalacaptions.core.Effects
+import app.sinhalacaptions.core.Extras
 import app.sinhalacaptions.core.Gemini
 import app.sinhalacaptions.core.Parts
 import app.sinhalacaptions.core.Piece
 import app.sinhalacaptions.core.Project
 import app.sinhalacaptions.core.Release
+import app.sinhalacaptions.core.Sound
 import app.sinhalacaptions.core.Style
 import app.sinhalacaptions.core.Timing
 import app.sinhalacaptions.core.Topic
@@ -52,7 +56,7 @@ import java.util.UUID
 enum class Screen { HOME, SETUP, KEY, WORKING, EDITOR }
 
 /** The parts of the work, for the progress screen. */
-enum class Stage { SOUND, LISTEN, TOPIC, CHECK, TIMING }
+enum class Stage { SOUND, LISTEN, TOPIC, CHECK, TIMING, EXTRAS }
 
 sealed interface Export {
     data class Running(val percent: Int) : Export
@@ -74,6 +78,8 @@ class Studio(app: Application) {
     private val prefs = app.getSharedPreferences("settings", Context.MODE_PRIVATE)
     private val folder = File(app.filesDir, "projects").apply { mkdirs() }
     val fonts = Fonts(app)
+    private val bank = SoundBank(app)
+    val effects = SoundPlayer(bank)
     val player: ExoPlayer = ExoPlayer.Builder(app).build()
 
     var screen by mutableStateOf(Screen.HOME)
@@ -137,8 +143,95 @@ class Studio(app: Application) {
         player.repeatMode = Player.REPEAT_MODE_OFF
         moveOldDraft()
         loadProjects()
+        bank.keepOnly(projects.flatMap { p -> p.sounds.filter { it.own }.map { it.effect } }.toSet())
+        player.addListener(object : Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) = followSounds(isPlaying)
+        })
         comeBack()
     }
+
+    // ---- Sounds ----
+
+    private var following: Job? = null
+
+    /** Plays the sounds at their moments while the video plays. */
+    private fun followSounds(playing: Boolean) {
+        following?.cancel()
+        effects.stop()
+        if (!playing) return
+        project?.heard?.map { it.effect }?.distinct()?.let { all -> scope.launch(Dispatchers.IO) { all.forEach { runCatching { bank.load(it) } } } }
+        following = scope.launch {
+            // Below any real time, so sounds that have already begun are joined in the middle.
+            var last = Long.MIN_VALUE
+            while (true) {
+                // A sound needs a moment to come out of the speaker.
+                val now = player.currentPosition + SOUND_LEAD_MS
+                val jumped = last == Long.MIN_VALUE || now < last || now - last > 700
+                if (jumped) effects.stop()
+                for (s in project?.heard.orEmpty()) {
+                    if (if (jumped) now in s.startMs until s.endMs else s.startMs in (last + 1)..now) effects.play(s.effect, s.volume, now - s.startMs)
+                }
+                last = now
+                delay(12)
+            }
+        }
+    }
+
+    /** Adds a sound of the app at [atMs] and lets it be heard. */
+    fun addEffect(effect: Effect, atMs: Long) {
+        place(Sound(0, effect.id, effect.label, atMs, Effects.OWN_VOLUME, effect.lengthMs, false))
+        effects.stop()
+        effects.play(effect.id, Effects.OWN_VOLUME)
+    }
+
+    /** Adds a sound file from the phone at [atMs]. */
+    fun addOwnSound(uri: Uri, atMs: Long) {
+        val id = project?.id ?: return
+        scope.launch {
+            try {
+                val (path, name, length) = withContext(Dispatchers.IO) { bank.add(uri) }
+                if (project?.id != id) return@launch
+                place(Sound(0, path, name, atMs, Effects.OWN_VOLUME, length, false))
+                if (length >= SoundBank.MAX_SECONDS * 1000 - 50) notice = "Only the first ${SoundBank.MAX_SECONDS} seconds of this sound are used."
+            } catch (e: CaptionException) {
+                notice = e.message
+            }
+        }
+    }
+
+    private fun place(sound: Sound) = change { p ->
+        p.copy(sounds = (p.sounds + sound.copy(id = (p.sounds.maxOfOrNull { it.id } ?: 0) + 1)).sortedBy { it.atMs })
+    }
+
+    fun changeSound(id: Long, edit: (Sound) -> Sound) = change { p -> p.copy(sounds = p.sounds.map { if (it.id == id) edit(it) else it }.sortedBy { it.atMs }) }
+    fun removeSound(id: Long) = change { p -> p.copy(sounds = p.sounds.filter { it.id != id }) }
+
+    /** Switches the sounds for the words on or off. The first time, it asks Gemini which ones fit. */
+    fun useAutoSounds(on: Boolean) { change { it.copy(autoSounds = on) }; if (on) decorateOnce() }
+    fun useEmojis(on: Boolean) { restyle { it.copy(emojis = on) }; if (on) decorateOnce() }
+    fun useStrongWords(on: Boolean) { restyle { it.copy(strong = on) }; if (on) decorateOnce() }
+    private fun decorateOnce() { if (project?.decorated == false) decorate() }
+
+    /** Asks for new important words, emojis and sounds for the captions as they are now. */
+    fun decorate() {
+        // The sample brings its own, so it can be tried without a key.
+        if (project?.id == SAMPLE && project?.words?.size == SAMPLE_WORDS) return change { Effects.apply(it, SAMPLE_EXTRAS) }
+        work("extras", listOf(Stage.EXTRAS)) { p ->
+            suggest(p, gemini(patient = true))
+            screen = Screen.EDITOR
+            notice = "Important words, emojis and sounds are ready."
+        }
+    }
+
+    private suspend fun suggest(p: Project, gemini: Gemini) {
+        stage = Stage.EXTRAS
+        stageNote = ""
+        val extras = runInterruptible(Dispatchers.IO) { gemini.suggest(p.words, topicOf(p)) }
+        // The person may have changed other things in the meantime, but not the words: the progress screen is open.
+        change { Effects.apply(it, extras) }
+    }
+
+    private fun topicOf(p: Project) = Topic(p.topic.trim(), p.names.split(',', '\n').map { it.trim() }.filter { it.isNotEmpty() })
 
     // ---- In the background ----
 
@@ -186,6 +279,7 @@ class Studio(app: Application) {
                 task == "make" -> makeCaptions()
                 task == "check" -> checkCaptions()
                 task == "timing" -> matchToVoice()
+                task == "extras" -> decorate()
                 task.startsWith("export") -> export(task.substringAfter(' ').toIntOrNull())
             }
         }
@@ -346,9 +440,10 @@ class Studio(app: Application) {
 
     /** A short video that comes with the app, with captions already on it, for trying everything without a key. */
     fun openSample() {
-        projects.find { it.id == SAMPLE }?.let { return open(it) }
+        projects.find { it.id == SAMPLE }?.let { return open(if (it.decorated || it.words.size != SAMPLE_WORDS) it else Effects.apply(it, SAMPLE_EXTRAS)) }
         val lines = SAMPLE_LINES.mapIndexed { i, text -> Caption(200L + i * 2900, 2900L + i * 2900, text) }
-        open(Project(SAMPLE, "Sample video", "android.resource://${context.packageName}/raw/sample", System.currentTimeMillis(), 9000, checked = true, words = Words.fromLines(lines), style = Style.PRESETS.first()))
+        open(Effects.apply(Project(SAMPLE, "Sample video", "android.resource://${context.packageName}/raw/sample", System.currentTimeMillis(), 9000, checked = true,
+            words = Words.fromLines(lines), style = Style.PRESETS.first().copy(emojis = true), autoSounds = true), SAMPLE_EXTRAS))
     }
 
     fun open(p: Project, then: () -> Unit = {}) {
@@ -445,13 +540,13 @@ class Studio(app: Application) {
     /** Ends the wait now. */
     fun tryNow() { hurry = true }
 
-    private fun gemini(): Gemini {
+    private fun gemini(patient: Boolean = true): Gemini {
         var why = ""
         val chosen = MODELS[model].first
         // The smaller model makes more mistakes, so it is used only when the person chooses it.
         val others = MODELS.map { it.first }.filter { it != chosen && "lite" !in it }
         lateinit var made: Gemini
-        made = Gemini(keys, listOf(chosen) + others, geminiUrl, onWait = { why = it }, onDeadKey = { dead ->
+        made = Gemini(keys, listOf(chosen) + others, geminiUrl, patient = patient, onWait = { why = it }, onDeadKey = { dead ->
             scope.launch {
                 notice = if (keys.size > 1) "One of your Gemini keys has stopped working. Going on with the next one." else null
                 storeKeys(keys - dead)
@@ -514,7 +609,7 @@ class Studio(app: Application) {
     fun matchToVoice() = work("timing", listOf(Stage.SOUND, Stage.TIMING)) { p ->
         stage = Stage.SOUND
         val words = timed(soundOf(p), p.words)
-        change { it.copy(words = words) }
+        change { it.copy(words = words, sounds = Effects.follow(it.sounds, it.words, words)) }
         screen = Screen.EDITOR
         notice = "The words now follow the voice."
         tell("The words now follow the voice.")
@@ -527,9 +622,14 @@ class Studio(app: Application) {
     }
 
     /** Moves all captions a little earlier or later. */
-    fun shift(ms: Long) = change { p -> p.copy(words = p.words.map { it.copy(startMs = maxOf(0, it.startMs + ms), endMs = maxOf(0, it.endMs + ms)) }) }
+    fun shift(ms: Long) = change { p ->
+        val words = p.words.map { it.copy(startMs = maxOf(0, it.startMs + ms), endMs = maxOf(0, it.endMs + ms)) }
+        p.copy(words = words, sounds = Effects.follow(p.sounds, p.words, words))
+    }
 
-    fun checkCaptions() = work("check", listOf(Stage.SOUND, Stage.CHECK, Stage.TIMING)) { p ->
+    fun changeWord(index: Int, edit: (Word) -> Word) = change { it.copy(words = Words.change(it.words, index, edit)) }
+
+    fun checkCaptions() = work("check", listOf(Stage.SOUND, Stage.CHECK, Stage.TIMING, Stage.EXTRAS)) { p ->
         stage = Stage.SOUND
         check(p, soundOf(p), gemini(), Parts(parts(p.id)))
     }
@@ -537,7 +637,7 @@ class Studio(app: Application) {
     private suspend fun check(p: Project, pcm: ShortArray, gemini: Gemini, parts: Parts) {
         stage = Stage.CHECK
         val pieces = Audio.split(pcm)
-        val topic = Topic(p.topic.trim(), p.names.split(',', '\n').map { it.trim() }.filter { it.isNotEmpty() })
+        val topic = topicOf(p)
         val lines = Words.toLines(p.words)
         val fixed = pieces.flatMapIndexed { i, piece ->
             stageNote = part(i, pieces)
@@ -549,8 +649,14 @@ class Studio(app: Application) {
         }
         val changed = fixed.zip(lines).count { (new, old) -> new.text != old.text }
         val words = timed(pcm, Words.fromLines(fixed))
-        change { it.copy(words = words, checked = true) }
+        change { it.copy(words = words, checked = true, decorated = false, sounds = it.sounds.filter { s -> !s.auto }) }
         parts.clear()
+        // The captions are finished. If this last step fails, only the touches are missing, and they can be asked for later.
+        remember("extras")
+        try {
+            suggest(project!!, gemini(patient = false))
+        } catch (_: CaptionException) {
+        }
         screen = Screen.EDITOR
         val unsure = fixed.count { it.doubts.isNotEmpty() }
         notice = "Your captions are ready. $changed of ${lines.size} lines were corrected." + if (unsure > 0) " $unsure have words for you to check." else ""
@@ -563,7 +669,7 @@ class Studio(app: Application) {
     private fun work(task: String, parts: List<Stage>, steps: suspend (Project) -> Unit) {
         val p = project ?: return
         if (job?.isActive == true) return
-        if (keys.isEmpty() && Stage.CHECK in parts) {
+        if (keys.isEmpty() && (Stage.CHECK in parts || Stage.EXTRAS in parts)) {
             afterKey = { work(task, parts, steps) }
             screen = Screen.KEY
             return
@@ -636,7 +742,7 @@ class Studio(app: Application) {
             onDone = { uri, result -> endExport(Export.Done(uri, result)); tell("Your video is ready.") },
             onError = { endExport(Export.Failed(it)); tell("The video could not be made.") })
         exporter = e
-        e.start(Uri.parse(p.video), source, cues, p.style, shortSide)
+        e.start(Uri.parse(p.video), source, cues, p.style, shortSide, p.heard, bank)
     }
 
     private fun endExport(result: Export?) {
@@ -703,11 +809,15 @@ class Studio(app: Application) {
 
     companion object {
         const val MAX_KEYS = 3
+        private const val SOUND_LEAD_MS = 40L
         const val MINE = "My look "
         const val SAMPLE = "sample"
 
         /** The captions of the sample video. They also explain what to try. */
         private val SAMPLE_LINES = listOf("ආයුබෝවන්! මේක තමයි Akuru app එක", "මේ වචන ඇදලා ඕන තැනකට තියන්න", "දැන් style එකක් තෝරලා බලන්න")
+
+        private const val SAMPLE_WORDS = 17
+        private val SAMPLE_EXTRAS = Extras(setOf(3, 8, 13), mapOf(0 to "👋", 8 to "👆", 13 to "🎨"), mapOf(3 to "tada", 8 to "whoosh", 13 to "sparkle"))
 
         /** Models with a free tier. Each has its own free limit, so switching helps when one runs out. */
         val MODELS = listOf(

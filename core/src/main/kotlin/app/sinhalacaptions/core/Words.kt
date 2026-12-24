@@ -2,8 +2,11 @@ package app.sinhalacaptions.core
 
 import kotlin.math.max
 
-/** One spoken word. [line] is the caption line Gemini heard it in. */
-data class Word(val text: String, val startMs: Long, val endMs: Long, val line: Int, val unsure: Boolean = false)
+/** One spoken word. [line] is the caption line Gemini heard it in. [strong] words matter most, and [emoji] is shown with it. */
+data class Word(
+    val text: String, val startMs: Long, val endMs: Long, val line: Int, val unsure: Boolean = false,
+    val strong: Boolean = false, val emoji: String = "",
+)
 
 /** The words shown together on screen. [first] is the position of its first word in the whole video. */
 data class Cue(val first: Int, val words: List<Word>, val endMs: Long) {
@@ -83,6 +86,8 @@ object Words {
         }
         return words.subList(0, cue.first) + new + words.subList(cue.first + old.size, words.size)
     }
+
+    fun change(words: List<Word>, index: Int, edit: (Word) -> Word): List<Word> = words.mapIndexed { i, w -> if (i == index) edit(w) else w }
 
     /** Marks the words of [cue] as looked at. */
     fun confirm(words: List<Word>, cue: Cue): List<Word> =

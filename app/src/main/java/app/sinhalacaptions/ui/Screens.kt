@@ -421,7 +421,7 @@ fun SetupScreen(studio: Studio) {
 fun WorkingScreen(studio: Studio) {
     BackHandler { studio.stopWork() }
     val names = mapOf(Stage.SOUND to "Reading the sound", Stage.LISTEN to "Writing what is said", Stage.TOPIC to "Finding the topic and names",
-        Stage.CHECK to "Fixing mistakes", Stage.TIMING to "Matching the words to the voice")
+        Stage.CHECK to "Fixing mistakes", Stage.TIMING to "Matching the words to the voice", Stage.EXTRAS to "Choosing important words, emojis and sounds")
     val stages = studio.stages
     val now = stages.indexOf(studio.stage)
     Column(Modifier.fillMaxSize().padding(24.dp), Arrangement.Center, Alignment.CenterHorizontally) {

@@ -1,7 +1,7 @@
 {
-  "versionCode": 4,
-  "versionName": "0.4",
-  "notes": "Words now appear when they are said. The Stop button stops at once. 31 one-tap looks with new animations and 8 new Sinhala fonts. Try a sample video first, save your own look, and add backup Gemini keys.",
-  "apk": "sinhala-captions.apk?v=4",
-  "sha256": "ee1bf4ab2231c47a48ea023f3cfc9b5780d601e8061a43b35a5da59ab76c0eb0"
+  "versionCode": 5,
+  "versionName": "0.5",
+  "notes": "Sound effects that match the words, and your own sounds anywhere in the video. Important words stand out by themselves. Emojis you can switch on. Change any of it with a tap.",
+  "apk": "sinhala-captions.apk?v=5",
+  "sha256": "e71988934efe0830f43b4149e43f6a9e49b767a959731e3f2c95e5d96be67d99"
 }
