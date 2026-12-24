@@ -278,6 +278,13 @@ fun HomeScreen(studio: Studio) {
                 Text("Akuru", Modifier.weight(1f).padding(start = 12.dp), Cream, style = MaterialTheme.typography.headlineSmall)
                 IconButton({ settings = true }) { Icon(Icons.Filled.Settings, "Settings", tint = Cream) }
             }
+            studio.newVersion?.let { new ->
+                Row(Modifier.padding(20.dp, 0.dp, 20.dp, 12.dp).fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Sun)
+                    .clickable(role = Role.Button) { studio.offerUpdate(new) }.padding(16.dp, 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Version ${new.name} is ready", Modifier.weight(1f), OnFlame, style = MaterialTheme.typography.titleSmall)
+                    Text("Update", color = OnFlame, style = MaterialTheme.typography.titleMedium)
+                }
+            }
             if (studio.projects.isEmpty()) Column(Modifier.weight(1f).padding(horizontal = 20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Hero(studio, Modifier.weight(1f).fillMaxWidth())
                 Text("Sinhala captions that move with your voice", Modifier.padding(top = 20.dp), Cream, textAlign = TextAlign.Center, style = MaterialTheme.typography.headlineSmall)

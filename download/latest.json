@@ -1,7 +1,7 @@
 {
-  "versionCode": 5,
-  "versionName": "0.5",
-  "notes": "Sound effects that match the words, and your own sounds anywhere in the video. Important words stand out by themselves. Emojis you can switch on. Change any of it with a tap.",
-  "apk": "sinhala-captions.apk?v=5",
-  "sha256": "e71988934efe0830f43b4149e43f6a9e49b767a959731e3f2c95e5d96be67d99"
+  "versionCode": 6,
+  "versionName": "0.5.1",
+  "notes": "The app now tells you about a new version every time you come back to it. New in 0.5: sound effects, important words that stand out, and emojis.",
+  "apk": "sinhala-captions.apk?v=6",
+  "sha256": "92069147c064b71f00a20f527e91f7e2ef8febb2076798b3fffe86ce73150177"
 }

@@ -55,12 +55,12 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(SystemBarStyle.dark(0), SystemBarStyle.dark(0))
         setContent { AkuruTheme { App(studio) } }
-        if (savedInstanceState == null) studio.lookForUpdate(asked = false)
     }
 
     override fun onStart() {
         super.onStart()
         studio.onShown()
+        studio.lookForUpdate(asked = false)
     }
 
     override fun onStop() {

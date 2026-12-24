@@ -760,15 +760,34 @@ class Studio(app: Application) {
 
     // ---- Updates ----
 
-    /** Runs quietly when the app opens. Problems are only mentioned when the person [asked]. */
+    /** A newer version that can be installed. The home screen offers it until then. */
+    var newVersion by mutableStateOf<Release?>(null)
+        private set
+    internal var updateUrl = BuildConfig.UPDATE_URL
+    internal var lookedAt = 0L
+    private var looking = false
+
+    /**
+     * Runs quietly every time the app comes to the front, because Android can keep it open for days.
+     * Problems are only mentioned when the person [asked]. Otherwise it is tried again the next time.
+     */
     fun lookForUpdate(asked: Boolean) {
+        val recently = lookedAt != 0L && SystemClock.elapsedRealtime() - lookedAt < UPDATE_PAUSE_MS
+        if (!asked && (recently || looking)) return
+        looking = true
         scope.launch {
             try {
-                val release = withContext(Dispatchers.IO) { Updates.newer(BuildConfig.UPDATE_URL, BuildConfig.VERSION_CODE) }
-                if (release != null) update = Update.Ready(release)
-                else if (asked) notice = "You have the newest version (${BuildConfig.VERSION_NAME})."
+                val release = withContext(Dispatchers.IO) { Updates.newer(updateUrl, BuildConfig.VERSION_CODE) }
+                lookedAt = SystemClock.elapsedRealtime()
+                // The question is asked once for each version. After "Later", the home screen still shows it.
+                val fresh = release != null && release.code != newVersion?.code
+                newVersion = release
+                if (release != null && (asked || fresh) && update == null) update = Update.Ready(release)
+                else if (release == null && asked) notice = "You have the newest version (${BuildConfig.VERSION_NAME})."
             } catch (e: CaptionException) {
                 if (asked) notice = e.message
+            } finally {
+                looking = false
             }
         }
     }
@@ -796,6 +815,7 @@ class Studio(app: Application) {
         }
     }
 
+    fun offerUpdate(release: Release) { update = Update.Ready(release) }
     fun closeUpdate() { update = null }
 
     /** For tests: a finished project without asking Gemini. */
@@ -810,6 +830,7 @@ class Studio(app: Application) {
     companion object {
         const val MAX_KEYS = 3
         private const val SOUND_LEAD_MS = 40L
+        private const val UPDATE_PAUSE_MS = 10 * 60_000L
         const val MINE = "My look "
         const val SAMPLE = "sample"
 

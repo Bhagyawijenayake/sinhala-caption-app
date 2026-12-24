@@ -475,6 +475,33 @@ class PhoneTest {
     @Suppress("DEPRECATION") private fun service() = context.getSystemService(android.app.ActivityManager::class.java)
         .getRunningServices(20).any { it.service.className == WorkService::class.java.name && it.foreground }
 
+    /** Android often keeps an app open for days, so coming back to it has to be enough to hear about an update. */
+    @Test fun offersAnUpdateWhenThePersonComesBack() {
+        val json = """{"versionCode":99,"versionName":"9.9","notes":"Test notes","apk":"new.apk","sha256":"00"}""".toByteArray()
+        val server = java.net.ServerSocket(0)
+        kotlin.concurrent.thread(isDaemon = true) {
+            while (true) runCatching { server.accept().use { s ->
+                s.getInputStream().bufferedReader().readLine()
+                s.getOutputStream().apply { write("HTTP/1.0 200 OK\r\nContent-Length: ${json.size}\r\n\r\n".toByteArray()); write(json); flush() }
+            } }
+        }
+        val a = open()
+        val studio = a.studio
+        reset(studio)
+        SystemClock.sleep(5_000)
+        ui { studio.closeUpdate(); studio.updateUrl = "http://127.0.0.1:${server.localPort}/latest.json"; studio.lookedAt = 0; a.moveTaskToBack(true) }
+        SystemClock.sleep(3_000)
+        assertNull(studio.update)
+        context.startActivity(android.content.Intent(context, MainActivity::class.java).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
+        waitFor("the update is offered") { studio.update is Update.Ready }
+        ui { studio.closeUpdate() }
+        assertEquals("the home screen still shows it after Later", "9.9", studio.newVersion?.name)
+        a.photo("9-update")
+        ui { studio.lookedAt = 0; studio.lookForUpdate(asked = false) }
+        waitFor("it is looked for again") { studio.lookedAt != 0L }
+        assertNull("the same version does not ask twice", studio.update)
+    }
+
     /** Serves a newer version from this phone and checks that it is downloaded and handed to Android. */
     @Test fun downloadsAnUpdateAndHandsItToAndroid() {
         val apk = File(context.packageCodePath).readBytes()
