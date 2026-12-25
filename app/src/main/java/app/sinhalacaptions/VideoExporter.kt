@@ -91,7 +91,8 @@ class CaptionOverlay(fonts: Fonts, private val cues: List<Cue>, private val styl
         bitmap = null
         val letter = min(video.width, video.height) * style.size * if (style.strong) CaptionPainter.STRONG else 1f
         // Up to five rows, and an emoji above or below them.
-        val tallest = letter * (1.7f * 5 + if (style.emojis) CaptionPainter.EMOJI_SIZE * 3 else 0f)
+        val tallest = letter * (1.7f * 5 + if (style.emojis) CaptionPainter.EMOJI_SIZE * 3 else 0f) +
+            if (style.english) min(video.width, video.height) * 0.05f * 6 else 0f
         height = min(video.height, tallest.toInt() / 2 * 2)
         top = (style.position * video.height - height / 2f).toInt().coerceIn(0, video.height - height)
         // This scale runs from 1 at the top of the picture to -1 at the bottom.

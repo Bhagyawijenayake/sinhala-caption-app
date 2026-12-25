@@ -23,6 +23,12 @@ import app.sinhalacaptions.core.Audio
 import app.sinhalacaptions.core.Caption
 import app.sinhalacaptions.core.CaptionException
 import app.sinhalacaptions.core.Cue
+import app.sinhalacaptions.core.Correction
+import app.sinhalacaptions.core.Corrections
+import app.sinhalacaptions.core.English
+import app.sinhalacaptions.core.Fillers
+import app.sinhalacaptions.core.Singlish
+import app.sinhalacaptions.core.Translation
 import app.sinhalacaptions.core.Draft
 import app.sinhalacaptions.core.Effect
 import app.sinhalacaptions.core.Effects
@@ -56,7 +62,7 @@ import java.util.UUID
 enum class Screen { HOME, SETUP, KEY, WORKING, EDITOR }
 
 /** The parts of the work, for the progress screen. */
-enum class Stage { SOUND, LISTEN, TOPIC, CHECK, TIMING, EXTRAS }
+enum class Stage { SOUND, LISTEN, TOPIC, CHECK, TIMING, EXTRAS, ENGLISH }
 
 sealed interface Export {
     data class Running(val percent: Int) : Export
@@ -96,7 +102,7 @@ class Studio(app: Application) {
     /** Goes up when a project picture has been made, so the list shows it. */
     var pictures by mutableIntStateOf(0)
         private set
-    val cues by derivedStateOf { project?.let { Words.group(it.words, it.style.wordsPerCue) }.orEmpty() }
+    val cues by derivedStateOf { project?.let { Words.group(it.words, it.style.wordsPerCue, if (it.style.english) it.english else emptyList()) }.orEmpty() }
 
     var stage by mutableStateOf(Stage.SOUND)
         private set
@@ -129,8 +135,15 @@ class Studio(app: Application) {
         private set
     var tikTokGuide by mutableStateOf(prefs.getBoolean("tiktok", false))
         private set
-    var singlish by mutableStateOf(prefs.getBoolean("singlish", false))
+    var singlish by mutableStateOf(prefs.getBoolean("singlish", true))
         private set
+    /** Words that this person wants in English while typing Singlish, and ones they want in Sinhala after all. */
+    private var ownEnglish = prefs.getStringSet("english", null).orEmpty().toSet()
+    private var ownSinhala = prefs.getStringSet("sinhala", null).orEmpty().toSet()
+    /** Words the person fixed, newest first. New videos get them right from the start. */
+    var corrections by mutableStateOf(runCatching { Corrections.fromJson(prefs.getString("corrections", "[]")!!) }.getOrDefault(emptyList()))
+        private set
+    private var recentCorrections = emptySet<Correction>()
 
     private var job: Job? = null
     /** The one that may show its waiting on the screen. */
@@ -223,6 +236,52 @@ class Studio(app: Application) {
         }
     }
 
+    // ---- English line ----
+
+    fun useEnglish(on: Boolean) { restyle { it.copy(english = on) }; if (on && project?.english.isNullOrEmpty()) translate() }
+
+    /** Writes the English line for the captions as they are now. */
+    fun translate() {
+        if (project?.id == SAMPLE) return change { it.copy(english = SAMPLE_ENGLISH) }
+        work("english", listOf(Stage.ENGLISH)) { p ->
+            translate(p, gemini())
+            screen = Screen.EDITOR
+            notice = if (project?.english.isNullOrEmpty()) "These captions are already in English." else "The English line is ready."
+            tell("The English line is ready.")
+        }
+    }
+
+    private suspend fun translate(p: Project, gemini: Gemini) {
+        stage = Stage.ENGLISH
+        stageNote = ""
+        val english = runInterruptible(Dispatchers.IO) { gemini.english(p.words, topicOf(p)) }
+        change { it.copy(english = english) }
+    }
+
+    fun englishOf(cue: Cue): String = project?.english?.find { cue.words.first().line in it }?.text.orEmpty()
+    fun editEnglish(cue: Cue, text: String) = change { it.copy(english = Translation.edit(it.english, cue.words.first().line, text)) }
+
+    // ---- Filler words ----
+
+    /** The words before and after fillers were removed. Undo is offered until the words change again. */
+    private var withFillers by mutableStateOf<Pair<List<Word>, List<Word>>?>(null)
+    val fillers by derivedStateOf { project?.let { Fillers.count(it.words) } ?: 0 }
+    val fillersRemoved by derivedStateOf { withFillers?.let { (before, after) -> if (project?.words === after) before.size - after.size else 0 } ?: 0 }
+
+    fun removeFillers() {
+        val before = project?.words ?: return
+        val after = Fillers.remove(before)
+        if (after.isEmpty()) return
+        change { it.copy(words = after) }
+        withFillers = before to after
+    }
+
+    fun undoFillers() {
+        val before = withFillers?.first ?: return
+        if (fillersRemoved > 0) change { it.copy(words = before) }
+        withFillers = null
+    }
+
     private suspend fun suggest(p: Project, gemini: Gemini) {
         stage = Stage.EXTRAS
         stageNote = ""
@@ -280,6 +339,7 @@ class Studio(app: Application) {
                 task == "check" -> checkCaptions()
                 task == "timing" -> matchToVoice()
                 task == "extras" -> decorate()
+                task == "english" -> translate()
                 task.startsWith("export") -> export(task.substringAfter(' ').toIntOrNull())
             }
         }
@@ -345,6 +405,30 @@ class Studio(app: Application) {
 
     fun chooseModel(index: Int) { model = index; prefs.edit().putInt("model", index).apply() }
     fun showTikTokGuide(on: Boolean) { tikTokGuide = on; prefs.edit().putBoolean("tiktok", on).apply() }
+    /** True when a word typed in Singlish should stay as it is. */
+    fun staysEnglish(typed: String): Boolean {
+        val word = typed.trimEnd('.', ',', '?', '!').lowercase()
+        if (word in ownSinhala) return false
+        if (Singlish.staysEnglish(word, ownEnglish)) return true
+        val p = project ?: return false
+        // Names and English words of this video.
+        return (p.names.split(',', '\n', ' ') + p.words.map { it.text }).any { it.trim('.', ',', '?', '!', ' ').equals(word, ignoreCase = true) }
+    }
+
+    fun chooseSpelling(typed: String, english: Boolean) {
+        val word = typed.trimEnd('.', ',', '?', '!').lowercase()
+        ownEnglish = if (english) ownEnglish + word else ownEnglish - word
+        ownSinhala = if (english) ownSinhala - word else ownSinhala + word
+        prefs.edit().putStringSet("english", ownEnglish).putStringSet("sinhala", ownSinhala).apply()
+    }
+
+    fun forgetCorrection(c: Correction) = keep(corrections - c)
+    fun alwaysCorrect(c: Correction, on: Boolean) = keep(corrections.map { if (it == c) it.copy(always = on) else it })
+    private fun keep(all: List<Correction>) {
+        corrections = all
+        prefs.edit().putString("corrections", Corrections.toJson(all)).apply()
+    }
+
     fun useSinglish(on: Boolean) { singlish = on; prefs.edit().putBoolean("singlish", on).apply() }
 
     fun addFont(uri: Uri) {
@@ -429,7 +513,8 @@ class Studio(app: Application) {
             if (read == null || read.width == 0) { notice = "This video could not be opened."; return@launch }
             // Keeps access to the video after the app is closed, so the project can be opened again.
             runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-            val style = myStyles.firstOrNull() ?: projects.firstOrNull { it.id != SAMPLE }?.style ?: Style.PRESETS.first()
+            val style = myStyles.firstOrNull() ?: projects.firstOrNull { it.id != SAMPLE }?.style ?: Style.USUAL
+            recentCorrections = emptySet()
             project = Project(UUID.randomUUID().toString(), nameOf(uri), uri.toString(), System.currentTimeMillis(), read.durationMs, style = style)
             show(read)
             screen = Screen.SETUP
@@ -443,7 +528,7 @@ class Studio(app: Application) {
         projects.find { it.id == SAMPLE }?.let { return open(if (it.decorated || it.words.size != SAMPLE_WORDS) it else Effects.apply(it, SAMPLE_EXTRAS)) }
         val lines = SAMPLE_LINES.mapIndexed { i, text -> Caption(200L + i * 2900, 2900L + i * 2900, text) }
         open(Effects.apply(Project(SAMPLE, "Sample video", "android.resource://${context.packageName}/raw/sample", System.currentTimeMillis(), 9000, checked = true,
-            words = Words.fromLines(lines), style = Style.PRESETS.first().copy(emojis = true), autoSounds = true), SAMPLE_EXTRAS))
+            words = Words.fromLines(lines), style = Style.USUAL.copy(emojis = true), autoSounds = true, english = SAMPLE_ENGLISH), SAMPLE_EXTRAS))
     }
 
     fun open(p: Project, then: () -> Unit = {}) {
@@ -451,6 +536,7 @@ class Studio(app: Application) {
             val uri = Uri.parse(p.video)
             val read = runCatching { withContext(Dispatchers.IO) { VideoInfo.read(context, uri) } }.getOrNull()
             if (read == null || read.width == 0) { notice = "The video for this project is no longer on this phone."; return@launch }
+            if (project?.id != p.id) recentCorrections = emptySet()
             project = p
             tab = Tab.STYLE
             show(read)
@@ -527,7 +613,19 @@ class Studio(app: Application) {
     fun setTopic(text: String) = change { it.copy(topic = text) }
     fun setNames(text: String) = change { it.copy(names = text) }
     fun restyle(edit: (Style) -> Style) = change { it.copy(style = edit(it.style)) }
-    fun editCue(cue: Cue, text: String) = change { it.copy(words = Words.edit(it.words, cue, text)) }
+    fun editCue(cue: Cue, text: String) {
+        change { it.copy(words = Words.edit(it.words, cue, text)) }
+        if (project?.id == SAMPLE) return
+        val made = Corrections.between(cue.words.map { it.text }, Words.split(text))
+        if (made.isEmpty()) return
+        val before = corrections
+        keep(Corrections.learn(before, made, recentCorrections))
+        recentCorrections = recentCorrections.intersect(corrections.toSet()) + (corrections - before.toSet())
+        if (!prefs.getBoolean("corrected", false)) {
+            prefs.edit().putBoolean("corrected", true).apply()
+            notice = "Akuru remembers this for new videos. You can see your corrections in Settings."
+        }
+    }
     fun confirmCue(cue: Cue) = change { it.copy(words = Words.confirm(it.words, cue)) }
 
     /** Why the app is waiting before it asks Google again, or null when it is not waiting. */
@@ -583,7 +681,7 @@ class Studio(app: Application) {
         ?: runInterruptible(Dispatchers.IO) { SpeechReader.read(context, Uri.parse(p.video)) }.also { sound = p.id to it }
 
     /** Everything from sound to checked captions, in one go. */
-    fun makeCaptions() = work("make", Stage.entries) { p ->
+    fun makeCaptions() = work("make", withEnglish(Stage.entries - Stage.ENGLISH)) { p ->
         stage = Stage.SOUND
         val pcm = soundOf(p)
         stage = Stage.LISTEN
@@ -629,7 +727,9 @@ class Studio(app: Application) {
 
     fun changeWord(index: Int, edit: (Word) -> Word) = change { it.copy(words = Words.change(it.words, index, edit)) }
 
-    fun checkCaptions() = work("check", listOf(Stage.SOUND, Stage.CHECK, Stage.TIMING, Stage.EXTRAS)) { p ->
+    private fun withEnglish(parts: List<Stage>) = if (project?.style?.english == true) parts + Stage.ENGLISH else parts
+
+    fun checkCaptions() = work("check", withEnglish(listOf(Stage.SOUND, Stage.CHECK, Stage.TIMING, Stage.EXTRAS))) { p ->
         stage = Stage.SOUND
         check(p, soundOf(p), gemini(), Parts(parts(p.id)))
     }
@@ -639,23 +739,31 @@ class Studio(app: Application) {
         val pieces = Audio.split(pcm)
         val topic = topicOf(p)
         val lines = Words.toLines(p.words)
+        val known = corrections
         val fixed = pieces.flatMapIndexed { i, piece ->
             stageNote = part(i, pieces)
             val end = if (i == pieces.lastIndex) Long.MAX_VALUE else piece.offsetMs + piece.lengthMs
             val own = lines.filter { it.startMs >= piece.offsetMs && it.startMs < end }
             runInterruptible(Dispatchers.IO) {
-                parts.lines("check|${piece.from}|${piece.to}|$topic|${own.map { it.text }}") { gemini.check(Audio.wav(pcm, piece), own, topic) }
+                parts.lines("check|${piece.from}|${piece.to}|$topic|${own.map { it.text }}") { gemini.check(Audio.wav(pcm, piece), own, topic, known) }
             }
-        }
+        }.map { it.copy(text = Corrections.apply(it.text, known), doubts = it.doubts.map { d -> Corrections.apply(d, known) }) }
         val changed = fixed.zip(lines).count { (new, old) -> new.text != old.text }
         val words = timed(pcm, Words.fromLines(fixed))
-        change { it.copy(words = words, checked = true, decorated = false, sounds = it.sounds.filter { s -> !s.auto }) }
+        change { it.copy(words = words, checked = true, decorated = false, english = emptyList(), sounds = it.sounds.filter { s -> !s.auto }) }
         parts.clear()
         // The captions are finished. If this last step fails, only the touches are missing, and they can be asked for later.
         remember("extras")
         try {
             suggest(project!!, gemini(patient = false))
         } catch (_: CaptionException) {
+        }
+        if (project!!.style.english) {
+            remember("english")
+            try {
+                translate(project!!, gemini(patient = false))
+            } catch (_: CaptionException) {
+            }
         }
         screen = Screen.EDITOR
         val unsure = fixed.count { it.doubts.isNotEmpty() }
@@ -669,7 +777,7 @@ class Studio(app: Application) {
     private fun work(task: String, parts: List<Stage>, steps: suspend (Project) -> Unit) {
         val p = project ?: return
         if (job?.isActive == true) return
-        if (keys.isEmpty() && (Stage.CHECK in parts || Stage.EXTRAS in parts)) {
+        if (keys.isEmpty() && (Stage.CHECK in parts || Stage.EXTRAS in parts || Stage.ENGLISH in parts)) {
             afterKey = { work(task, parts, steps) }
             screen = Screen.KEY
             return
@@ -838,6 +946,7 @@ class Studio(app: Application) {
         private val SAMPLE_LINES = listOf("ආයුබෝවන්! මේක තමයි Akuru app එක", "මේ වචන ඇදලා ඕන තැනකට තියන්න", "දැන් style එකක් තෝරලා බලන්න")
 
         private const val SAMPLE_WORDS = 17
+        private val SAMPLE_ENGLISH = listOf(English(0, 0, "Hello! This is the Akuru app"), English(1, 1, "Drag these words anywhere you like"), English(2, 2, "Now pick a style and have a look"))
         private val SAMPLE_EXTRAS = Extras(setOf(3, 8, 13), mapOf(0 to "👋", 8 to "👆", 13 to "🎨"), mapOf(3 to "tada", 8 to "whoosh", 13 to "sparkle"))
 
         /** Models with a free tier. Each has its own free limit, so switching helps when one runs out. */

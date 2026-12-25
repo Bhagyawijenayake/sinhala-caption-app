@@ -2,14 +2,17 @@
 
 An Android app that puts Sinhala captions on your videos, using your own free Gemini API key. Mixed Sinhala and English speech is written the way people write it, with English words in English letters.
 
-- 31 ready-made looks for vlogs, news, sad songs, sport and more, with 17 Sinhala fonts. You can save your own looks and add your own font files.
+- 43 ready-made looks, 12 of them with big movement, for vlogs, news, sad songs, sport and more, with 17 Sinhala fonts. You can save your own looks and add your own font files.
 - Show 1 to 6 words at a time, and change colours, size, outline and animation.
 - Drag the caption anywhere on the video. A TikTok overlay shows what TikTok's buttons would cover.
 - Try everything with a sample video before adding a key.
 - Words appear when they are said. The phone finds each word in the sound itself.
 - Important words stand out by themselves, and emojis can be switched on. Tap a word to change it.
 - Sound effects that match the words, if you want them. Add your own anywhere, from 41 sounds or a file on your phone.
-- Correct captions line by line, with Singlish typing.
+- Correct captions line by line, with Singlish typing. English words such as "video" stay English, and one tap switches a word.
+- Show an English line under the Sinhala, written by Gemini. You can change it.
+- Remove "um" and අහ් sounds from the captions with one tap.
+- Words you correct are remembered on the phone, and new videos get them right.
 - Projects are saved on the phone. Work goes on while you use other apps.
 - Export at the original size, or smaller if you choose.
 
@@ -22,10 +25,10 @@ On your phone, [download the APK](https://github.com/Bhagyawijenayake/sinhala-ca
 1. **Listen:** Gemini writes down the speech in short timed lines, with Sinhala words in Sinhala letters and English words in English letters.
 2. **Find the topic:** Gemini suggests what the video is about and which names and terms belong to it. You can edit both.
 3. **Check and fix:** Gemini listens again with the topic in mind, corrects the lines and marks words it is unsure about.
-4. **Add touches:** Gemini picks the important words, emojis and sounds that fit the text. If this step fails, the captions are still there.
+4. **Add touches:** Gemini picks the important words, emojis and sounds that fit the text. If you switched on the English line, it also translates the captions. If this step fails, the captions are still there.
 5. **Export:** the phone draws the captions on the video at the original size and frame rate, mixes in the sounds, and saves an MP4 to the gallery.
 
-Only the sound is sent to Google. The video stays on the phone. On Gemini's free tier, Google may use what you send to improve its products.
+Only the sound, the text of the captions and the words you corrected are sent to Google. The video stays on the phone. On Gemini's free tier, Google may use what you send to improve its products.
 
 ## Build
 

@@ -2,14 +2,25 @@ package app.sinhalacaptions.core
 
 import org.json.JSONObject
 
-/** How the word being spoken stands out. DIM keeps the words that are still to come faint. */
-enum class Highlight { NONE, COLOR, MARKER, GLOW, GROW, FILL, UNDERLINE, DIM }
+/**
+ * How the word being spoken stands out. DIM keeps the words that are still to come faint. FLASH blinks a box behind the
+ * word, and FRAME draws a box with corner points around it, like a picked object in a drawing app.
+ */
+enum class Highlight { NONE, COLOR, MARKER, GLOW, GROW, FILL, UNDERLINE, DIM, FLASH, FRAME }
+
+/** Small drawings that belong to a caption. FLOWER is an araliya on the corner, and RAYS burst from the spoken word. */
+enum class Decor { NONE, STARS, FLOWER, RAYS }
 
 /**
  * How a caption comes onto the screen. WORDS pops in each word as it is spoken, and TYPE writes it letter by letter.
  * FLICKER starts like a neon sign, SLAM lands from close up, BLUR comes into focus and SLIDE comes in from the side.
+ * SWEEP, HEAT, DROP and ZOOM bring in each word as it is spoken, in the highlight colour, which then cools to the text colour.
  */
-enum class Motion { NONE, FADE, POP, RISE, BOUNCE, TYPE, FLICKER, WORDS, SLAM, BLUR, SLIDE }
+enum class Motion { NONE, FADE, POP, RISE, BOUNCE, TYPE, FLICKER, WORDS, SLAM, BLUR, SLIDE, SWEEP, HEAT, DROP, ZOOM;
+
+    /** True when words that have not been spoken yet are not shown. */
+    val byWord get() = this == TYPE || this == WORDS || this >= SWEEP
+}
 
 /** The full look of the captions. Sizes are shares of the text size, or of the video. Colours are ARGB. */
 data class Style(
@@ -41,12 +52,26 @@ data class Style(
     val strong: Boolean = true,
     val strongColor: Int = 0,
     val emojis: Boolean = false,
+    /** Shows an English line with the captions. */
+    val english: Boolean = false,
+    val englishColor: Int = WHITE,
+    /** Puts every word on a row of its own. */
+    val stack: Boolean = false,
+    val decor: Decor = Decor.NONE,
+    /** Second colour of the marker behind the spoken word. 0 means one colour. */
+    val highlightColor2: Int = 0,
+    /** How round the box is, from 0 to 1. */
+    val boxRound: Float = 0.3f,
+    /** Colour of a thin line around the box. 0 means none. */
+    val boxEdge: Int = 0,
+    /** Fades the caption out before the next one. */
+    val leave: Boolean = false,
 ) {
     /** The colour of important words. Neon light has the colour of the text, so there only the size changes. */
     val strongInk get() = if (strongColor != 0) strongColor else if (glow > 0) textColor else highlightColor
 
     /** A new preset changes the look but keeps where the person placed the captions, and what they switched on. */
-    fun withPreset(next: Style) = next.copy(position = position, across = across, strong = strong, emojis = emojis)
+    fun withPreset(next: Style) = next.copy(position = position, across = across, strong = strong, emojis = emojis, english = english, englishColor = englishColor)
 
     fun toJson(): JSONObject = JSONObject()
         .put("preset", preset).put("font", font).put("textColor", textColor).put("highlightColor", highlightColor)
@@ -54,7 +79,8 @@ data class Style(
         .put("outlineColor", outlineColor).put("boxColor", boxColor).put("shadow", shadow).put("glow", glow.toDouble())
         .put("textColor2", textColor2).put("depth", depth.toDouble())
         .put("size", size.toDouble()).put("position", position.toDouble()).put("across", across.toDouble()).put("wordsPerCue", wordsPerCue)
-        .put("strong", strong).put("strongColor", strongColor).put("emojis", emojis)
+        .put("strong", strong).put("strongColor", strongColor).put("emojis", emojis).put("english", english).put("englishColor", englishColor)
+        .put("stack", stack).put("decor", decor.name).put("highlightColor2", highlightColor2).put("boxRound", boxRound.toDouble()).put("boxEdge", boxEdge).put("leave", leave)
 
     companion object {
         const val WHITE = -1
@@ -72,6 +98,9 @@ data class Style(
                 j.optDouble("across", d.across.toDouble()).toFloat(),
                 j.optInt("wordsPerCue", d.wordsPerCue),
                 j.optBoolean("strong", d.strong), j.optInt("strongColor"), j.optBoolean("emojis"),
+                j.optBoolean("english"), j.optInt("englishColor", d.englishColor),
+                j.optBoolean("stack"), Decor.entries.find { it.name == j.optString("decor") } ?: d.decor, j.optInt("highlightColor2"),
+                j.optDouble("boxRound", d.boxRound.toDouble()).toFloat(), j.optInt("boxEdge"), j.optBoolean("leave"),
             )
         }
 
@@ -82,6 +111,20 @@ data class Style(
 
         /** Ready-made looks for different kinds of videos. Each sets the font, colours and animation together. */
         val GROUPS = listOf(
+            "Moving" to listOf(
+                Style("Torch", "GemunuLibre", highlightColor = rgb(0xFF8A1F), highlight = Highlight.NONE, motion = Motion.SWEEP, outline = 0f, shadow = true, size = 0.094f, stack = true, leave = true),
+                Style("Araliya", "Sigiri", textColor = rgb(0x1E5B3A), highlightColor = rgb(0xC8371F), highlight = Highlight.NONE, motion = Motion.POP, outline = 0f, boxColor = rgb(0xFFF8E3), boxRound = 0.5f, size = 0.1f, wordsPerCue = 1, decor = Decor.FLOWER),
+                Style("Night sky", "CCAnupama", textColor = rgb(0xE9DEFF), highlightColor = rgb(0xFFD76A), highlight = Highlight.NONE, motion = Motion.HEAT, outline = 0f, shadow = true, glow = 0.35f, size = 0.1f, stack = true, decor = Decor.STARS, leave = true),
+                Style("Rain", "Yaldevi", highlightColor = rgb(0x35C9FF), highlight = Highlight.NONE, motion = Motion.DROP, outline = 0f, shadow = true, size = 0.084f, wordsPerCue = 4, leave = true),
+                Style("Hot metal", "Montserrat", highlightColor = rgb(0xFF3D1F), highlight = Highlight.NONE, motion = Motion.HEAT, outline = 0f, shadow = true, size = 0.086f, leave = true),
+                Style("Firecracker", "GoogleSans", highlightColor = rgb(0xFFC21A), highlight = Highlight.NONE, motion = Motion.WORDS, outline = 0.12f, size = 0.092f, stack = true, decor = Decor.RAYS),
+                Style("Designer", "HindColombo", highlightColor = rgb(0xFF6FB5), highlight = Highlight.FRAME, motion = Motion.WORDS, outline = 0f, shadow = true, size = 0.09f, stack = true),
+                Style("Lolly", "GoogleSans", highlightColor = rgb(0xFF4D8D), highlightColor2 = rgb(0xFFA62B), highlight = Highlight.MARKER, motion = Motion.WORDS, outline = 0f, shadow = true, size = 0.082f),
+                Style("Alert", "Montserrat", highlightColor = rgb(0x1447E6), highlight = Highlight.FLASH, motion = Motion.WORDS, outline = 0f, shadow = true, size = 0.094f, wordsPerCue = 2, stack = true),
+                Style("Pebble", "GoogleSans", textColor = rgb(0xFFF1D6), highlight = Highlight.NONE, motion = Motion.BLUR, outline = 0f, boxColor = rgb(0x14524A), boxRound = 1f, boxEdge = rgb(0xF2C879), size = 0.08f, wordsPerCue = 2),
+                Style("Rocket", "GemunuLibre", highlightColor = rgb(0x8CFF4D), highlight = Highlight.NONE, motion = Motion.ZOOM, outline = 0.08f, shadow = true, size = 0.098f, leave = true),
+                Style("Old screen", "NotoSansSinhala", textColor = rgb(0xFFB52E), highlightColor = WHITE, highlight = Highlight.NONE, motion = Motion.TYPE, outline = 0f, boxColor = rgb(0x120C02), boxRound = 0.08f, size = 0.09f, wordsPerCue = 1),
+            ),
             "Trending" to listOf(
                 Style("Word pop", "Montserrat", highlightColor = rgb(0xFFD23F), highlight = Highlight.COLOR, motion = Motion.WORDS, outline = 0.16f, size = 0.085f),
                 Style("Slam", "CCRustic", textColor = rgb(0xFFE600), highlight = Highlight.NONE, motion = Motion.SLAM, outline = 0.14f, size = 0.135f, wordsPerCue = 2),
@@ -122,5 +165,7 @@ data class Style(
             ),
         )
         val PRESETS = GROUPS.flatMap { it.second }
+        /** What a new person starts with. */
+        val USUAL = PRESETS.first { it.preset == "Word pop" }
     }
 }

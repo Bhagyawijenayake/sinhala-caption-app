@@ -1,7 +1,7 @@
 {
-  "versionCode": 6,
-  "versionName": "0.5.1",
-  "notes": "The app now tells you about a new version every time you come back to it. New in 0.5: sound effects, important words that stand out, and emojis.",
-  "apk": "sinhala-captions.apk?v=6",
-  "sha256": "92069147c064b71f00a20f527e91f7e2ef8febb2076798b3fffe86ce73150177"
+  "versionCode": 7,
+  "versionName": "0.6",
+  "notes": "12 new moving looks. An English line under the Sinhala. Singlish typing keeps English words like video in English. Remove um sounds with one tap. Words you correct are remembered for new videos.",
+  "apk": "sinhala-captions.apk?v=7",
+  "sha256": "985d0a6dcc67c851e1bb3cf525531a991deed6ab0c84a88755eaf6267d0d271d"
 }

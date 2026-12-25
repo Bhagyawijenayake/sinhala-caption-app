@@ -8,8 +8,8 @@ data class Word(
     val strong: Boolean = false, val emoji: String = "",
 )
 
-/** The words shown together on screen. [first] is the position of its first word in the whole video. */
-data class Cue(val first: Int, val words: List<Word>, val endMs: Long) {
+/** The words shown together on screen. [first] is the position of its first word in the whole video. [english] is shown below it. */
+data class Cue(val first: Int, val words: List<Word>, val endMs: Long, val english: String = "") {
     val startMs get() = words.first().startMs
     val text get() = words.joinToString(" ") { it.text }
 
@@ -35,7 +35,7 @@ object Words {
     }
 
     /** Groups words for the screen, [perCue] at most. Never joins words across a pause or a full stop. */
-    fun group(words: List<Word>, perCue: Int): List<Cue> {
+    fun group(words: List<Word>, perCue: Int, english: List<English> = emptyList()): List<Cue> {
         val runs = mutableListOf<MutableList<Int>>()
         words.forEachIndexed { i, word ->
             val before = words.getOrNull(i - 1)
@@ -53,7 +53,8 @@ object Words {
         return groups.mapIndexed { g, group ->
             val end = words[group.last()].endMs
             val next = groups.getOrNull(g + 1)?.let { words[it.first()].startMs }
-            Cue(group.first(), group.map { words[it] }, if (next != null && next - end in 0..HOLD_MS) next else end)
+            Cue(group.first(), group.map { words[it] }, if (next != null && next - end in 0..HOLD_MS) next else end,
+                english.find { words[group.first()].line in it }?.text.orEmpty())
         }
     }
 
@@ -104,7 +105,7 @@ object Words {
         }
     }
 
-    private fun bare(word: String) = word.trim { !it.isLetterOrDigit() && it.category != CharCategory.NON_SPACING_MARK && it.category != CharCategory.COMBINING_SPACING_MARK }
+    internal fun bare(word: String) = word.trim { !it.isLetterOrDigit() && it.category != CharCategory.NON_SPACING_MARK && it.category != CharCategory.COMBINING_SPACING_MARK }
 
     /** Sinhala vowel signs are separate characters but not separate sounds, so they are not counted. */
     private fun spokenLength(word: String): Int = 1 + word.count {

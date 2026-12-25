@@ -104,6 +104,34 @@ class PhoneTest {
         assertEquals("ක්‍රී", CaptionPainter.typed("ක්‍රීඩා", Word("", 0, 1000, 0), 10))
     }
 
+    /** The looks of the first group, moment by moment. */
+    @Test fun drawsTheMovingLooks() {
+        val times = listOf(60L, 180, 330, 620, 1090, 1250, 1450, 1930)
+        val looks = Style.GROUPS.first().second
+        val b = Bitmap.createBitmap(times.size * 250, looks.size * 200, Bitmap.Config.ARGB_8888).apply { eraseColor(0xFF4A5A55.toInt()) }
+        looks.forEachIndexed { r, look -> val painter = CaptionPainter(fonts); times.forEachIndexed { c, t ->
+            val all = listOf("අද", "ලස්සන", "video", "එකක්").mapIndexed { i, w -> Word(w, i * 500L, i * 500L + 500, 0) }
+            val cue = Words.at(Words.group(all, look.wordsPerCue), t)!!
+            Canvas(b).apply { translate(c * 250f, r * 200f); clipRect(0, 0, 246, 196); painter.draw(this, cue, t, look.copy(size = look.size * 2.3f, position = 0.5f), 246, 196) }
+        } }
+        save(b, "moving")
+    }
+
+    /** The English line below captions with different heights, near the bottom, and with a long sentence. */
+    @Test fun drawsTheEnglishLine() {
+        val b = Bitmap.createBitmap(1620, 4 * 480, Bitmap.Config.ARGB_8888).apply { eraseColor(0xFF33414A.toInt()) }
+        listOf(Style.PRESETS.first { it.preset == "Word pop" }, Style.PRESETS.first { it.preset == "Araliya" }, Style.PRESETS.first { it.preset == "Neon pink" }, Style.PRESETS.first { it.preset == "Quiet" }).forEachIndexed { r, look ->
+            val painter = CaptionPainter(fonts)
+            listOf(Triple(false, 0.4f, "Today we are watching a lovely video"), Triple(true, 0.4f, "Today we are watching a lovely video"), Triple(true, 0.95f, "Today we are watching a very lovely video together with all of my friends")).forEachIndexed { c, (strong, place, text) ->
+                val words = cue("අද ලස්සන video").words.mapIndexed { i, w -> w.copy(strong = strong && i == 1, emoji = if (i == 1) "😍" else "") }
+                Canvas(b).apply { translate(c * 540f, r * 480f); clipRect(0, 0, 530, 470)
+                    val where = painter.draw(this, Cue(0, words, 1500, text), 1300, look.copy(english = true, emojis = true, position = place), 530, 470)
+                    assertTrue("inside the picture: $where", where.top >= -1 && where.bottom <= 471) }
+            }
+        }
+        save(b, "english")
+    }
+
     /** The neon start and glow over a dark picture, moment by moment. */
     @Test fun drawsTheNeonAnimation() {
         val style = Style.PRESETS.first { it.preset == "Neon cyan" }.copy(position = 0.5f)
@@ -184,6 +212,11 @@ class PhoneTest {
         ui { studio.player.pause(); studio.changeSound(mine.id) { it.copy(atMs = 400) }; studio.removeSound(mine.id) }
         assertEquals("tada", studio.project!!.sounds.single().effect)
         val before = SpeechReader.read(context, clip)
+        // The look with the most drawing, and an English line.
+        ui {
+            studio.restyle { it.withPreset(Style.PRESETS.first { s -> s.preset == "Night sky" }).copy(english = true) }
+            studio.editEnglish(studio.cues.first(), "This is my new video")
+        }
         ui { studio.export(720) }
         waitFor("the export finishes", 500) { studio.export !is Export.Running }
         val done = studio.export as? Export.Done ?: throw AssertionError("${studio.export}")
@@ -415,6 +448,7 @@ class PhoneTest {
             200 to answer("""{"topic":"A film","words":["Film"]}"""),
             200 to answer("""{"lines":[{"id":0,"text":"මේ film එක පට්ට ලස්සනයි","doubts":[]}]}"""),
             200 to answer("""{"strong":[3],"emojis":[{"id":1,"emoji":"🎬"}],"sounds":[{"id":3,"sound":"tada"}]}"""),
+            200 to answer("""{"subtitles":[{"from":0,"to":0,"text":"This film is great"}]}"""),
         ))
         val server = java.net.ServerSocket(0)
         kotlin.concurrent.thread(isDaemon = true) {
@@ -438,7 +472,7 @@ class PhoneTest {
         reset(studio)
         ui { studio.geminiUrl = "http://127.0.0.1:${server.localPort}"; studio.startNew(clip) }
         waitFor("the video opens") { studio.screen == Screen.SETUP }
-        ui { studio.makeCaptions() }
+        ui { studio.restyle { it.copy(english = true) }; studio.makeCaptions() }
         assertEquals("the key is asked for first", Screen.KEY, studio.screen)
         // The work starts by itself once the key is accepted.
         ui { studio.saveKey("test-key") }
@@ -451,6 +485,22 @@ class PhoneTest {
         assertTrue("important word", studio.project!!.words[3].strong)
         assertEquals("🎬", studio.project!!.words[1].emoji)
         assertEquals("tada", studio.project!!.sounds.single().effect)
+        waitFor("the English line is there") { studio.cues.all { it.english == "This film is great" } }
+        // A corrected word is remembered, and a filler can be removed and put back.
+        ui {
+            studio.corrections.forEach(studio::forgetCorrection)
+            studio.editCue(studio.cues.first(), studio.cues.first().text.replace("film", "Movie"))
+            assertEquals(listOf("film" to "Movie"), studio.corrections.map { it.heard to it.right })
+            studio.editCue(studio.cues.first(), studio.cues.first().text.replace("Movie", "film"))
+            assertTrue("changed back, so nothing to remember", studio.corrections.isEmpty())
+            studio.editCue(studio.cues.last(), studio.cues.last().text + " umm")
+            assertEquals(1, studio.fillers)
+            studio.removeFillers()
+            assertEquals(0 to 1, studio.fillers to studio.fillersRemoved)
+            studio.undoFillers()
+            assertEquals(1, studio.fillers)
+            studio.removeFillers()
+        }
         assertTrue("sounds stay off until they are wanted", studio.project!!.heard.isEmpty())
         waitFor("the service stops") { !service() }
         ui { val id = studio.project!!.id; studio.geminiUrl = app.sinhalacaptions.core.Gemini.GOOGLE; studio.leave(); studio.delete(setOf(id)) }

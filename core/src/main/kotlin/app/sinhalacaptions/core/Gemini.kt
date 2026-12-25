@@ -64,9 +64,9 @@ class Gemini(
     }
 
     /** Step 3: listen again with the topic in mind. Lines keep their timing; only words change. */
-    fun check(wav: ByteArray, lines: List<Caption>, topic: Topic): List<Caption> {
+    fun check(wav: ByteArray, lines: List<Caption>, topic: Topic, known: List<Correction> = emptyList()): List<Caption> {
         if (lines.isEmpty()) return lines
-        val answer = ask(Prompts.check(lines, topic), wav, Prompts.checkSchema)
+        val answer = ask(Prompts.check(lines, topic, known), wav, Prompts.checkSchema)
         val fixed = answer.getJSONArray("lines").objects().associateBy { it.getInt("id") }
         return lines.mapIndexed { i, line ->
             val text = fixed[i]?.optString("text")?.trim().orEmpty()
@@ -87,6 +87,17 @@ class Gemini(
             list("emojis").associate { it.getInt("id") to it.optString("emoji").trim() }.filterValues(::isEmoji),
             list("sounds").associate { it.getInt("id") to it.optString("sound") }.filterValues { it in Effects.byId },
         )
+    }
+
+    /** Writes English sentences for the captions. Only the text is sent. */
+    fun english(words: List<Word>, topic: Topic): List<English> {
+        val ids = words.map { it.line }.distinct().sorted()
+        val lines = Words.toLines(words)
+        return ids.indices.chunked(Translation.LINES).flatMap { part ->
+            val here = part.map { ids[it] }
+            val answer = ask(Prompts.english(part.map { lines[it] }, here, topic), null, Prompts.englishSchema)
+            Translation.clean(answer.getJSONArray("subtitles").objects().map { English(it.getInt("from"), it.getInt("to"), it.optString("text")) }, here.toSet())
+        }
     }
 
     /** Asks Google whether the key works. This does not use up any of the free caption limit. */

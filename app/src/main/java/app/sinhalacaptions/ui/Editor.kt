@@ -110,6 +110,7 @@ import app.sinhalacaptions.Export
 import app.sinhalacaptions.Fonts
 import app.sinhalacaptions.Studio
 import app.sinhalacaptions.core.Cue
+import app.sinhalacaptions.core.Decor
 import app.sinhalacaptions.core.Highlight
 import app.sinhalacaptions.core.Motion
 import app.sinhalacaptions.core.Singlish
@@ -166,6 +167,11 @@ fun EditorScreen(studio: Studio) {
                     Tab.SOUNDS -> SoundsTab(studio, playback)
                     Tab.NAMES -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp, 12.dp)) {
                         NamesFields(studio)
+                        if (studio.corrections.isNotEmpty()) {
+                            var words by remember { mutableStateOf(false) }
+                            Box(Modifier.padding(top = 14.dp)) { Choice("My corrections: ${studio.corrections.size}", false) { words = true } }
+                            if (words) CorrectionsSheet(studio) { words = false }
+                        }
                         Text("Checking again listens to the whole video once more and corrects the captions.", Modifier.padding(vertical = 14.dp), Sand, style = MaterialTheme.typography.bodyMedium)
                         BigButton("Check the captions again", Modifier.fillMaxWidth(), Icons.Filled.Refresh, quiet = true) { studio.checkCaptions() }
                     }
@@ -266,6 +272,12 @@ private fun TextTab(studio: Studio, style: Style) {
         // Videos captioned with an older version do not have these yet.
         if (studio.project?.decorated == false) BigButton("Find important words", Modifier.fillMaxWidth().padding(16.dp, 10.dp), quiet = true, onClick = studio::decorate)
         Group("Emojis") { SwitchLine("Show emojis that fit the words", style.emojis, studio::useEmojis) }
+        Group("English line") {
+            SwitchLine("Show English under the captions", style.english, studio::useEnglish)
+            AnimatedVisibility(style.english) { Box(Modifier.padding(top = 8.dp)) { Colours(style.englishColor) { c -> set { it.copy(englishColor = c) } } } }
+            // Missing after a stop, or when the captions were checked again.
+            if (style.english && studio.project?.english.isNullOrEmpty()) BigButton("Write the English line", Modifier.fillMaxWidth().padding(16.dp, 10.dp), quiet = true, onClick = studio::translate)
+        }
         Group("Font") {
             LazyRow(contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(studio.fontList, key = { it.id }) { font -> FontCard(studio, font, style.font == font.id) { set { it.copy(font = font.id) } } }
@@ -287,11 +299,13 @@ private fun TextTab(studio: Studio, style: Style) {
             AnimatedVisibility(style.textColor2 != 0) { Box(Modifier.padding(top = 12.dp)) { Colours(style.textColor2) { c -> set { it.copy(textColor2 = c) } } } }
         }
         Group("Spoken word") {
-            Choices(Highlight.entries, style.highlight, { listOf("Same", "Colour", "Marker", "Glow", "Grow", "Fill", "Underline", "Wait dim")[it.ordinal] }) { h -> set { it.copy(highlight = h) } }
-            AnimatedVisibility(style.highlight != Highlight.NONE && style.highlight != Highlight.DIM) { Box(Modifier.padding(top = 12.dp)) { Colours(style.highlightColor) { c -> set { it.copy(highlightColor = c) } } } }
+            Choices(Highlight.entries, style.highlight, { listOf("Same", "Colour", "Marker", "Glow", "Grow", "Fill", "Underline", "Wait dim", "Flash", "Frame")[it.ordinal] }) { h -> set { it.copy(highlight = h) } }
+            AnimatedVisibility(style.highlight != Highlight.NONE && style.highlight != Highlight.DIM || style.motion >= Motion.SWEEP || style.decor == Decor.STARS || style.decor == Decor.RAYS) { Box(Modifier.padding(top = 12.dp)) { Colours(style.highlightColor) { c -> set { it.copy(highlightColor = c) } } } }
         }
+        Group("Decoration") { Choices(Decor.entries, style.decor, { listOf("None", "Stars", "Araliya", "Rays")[it.ordinal] }) { d -> set { it.copy(decor = d) } } }
+        Group("Rows") { SwitchLine("Every word on its own row", style.stack) { on -> set { it.copy(stack = on) } } }
         Group("Animation") {
-            Choices(listOf(Motion.WORDS) + (Motion.entries - Motion.WORDS), style.motion, { listOf("None", "Fade", "Pop", "Rise", "Bounce", "Type", "Neon", "Word pop", "Slam", "Blur", "Slide")[it.ordinal] }) { m ->
+            Choices(listOf(Motion.WORDS) + (Motion.entries - Motion.WORDS), style.motion, { listOf("None", "Fade", "Pop", "Rise", "Bounce", "Type", "Neon", "Word pop", "Slam", "Blur", "Slide", "Light sweep", "Hot colour", "Drop", "Zoom")[it.ordinal] }) { m ->
                 set { it.copy(motion = m) }
                 // Play the current caption again, so the choice can be seen at once.
                 studio.replayCue()
@@ -395,25 +409,30 @@ private fun WordsTab(studio: Studio, playback: Playback) {
         if (playback.playing && editing == null && i >= 0) list.animateScrollToItem(i, -120)
     }
     Column(Modifier.fillMaxSize()) {
+        // The keyboard leaves little room, so only the caption that is being changed stays.
+        AnimatedVisibility(editing == null) { Column {
         Row(Modifier.fillMaxWidth().padding(20.dp, 6.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("Singlish typing", color = Cream, style = MaterialTheme.typography.titleSmall)
-                Text("ayubowan + space → ආයුබෝවන්", color = Sand, style = MaterialTheme.typography.bodySmall)
+                Text("ayubowan → ආයුබෝවන්, video stays video", color = Sand, style = MaterialTheme.typography.bodySmall)
             }
             if (unsure > 0) { Choice("$unsure to check", onlyUnsure) { onlyUnsure = !onlyUnsure }; Spacer(Modifier.width(12.dp)) }
             Switch(studio.singlish, studio::useSinglish, Modifier.semantics { contentDescription = "Singlish typing" })
         }
-        Row(Modifier.fillMaxWidth().padding(20.dp, 0.dp, 20.dp, 8.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(20.dp, 0.dp, 20.dp, 8.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+            if (studio.fillersRemoved > 0) Choice("Undo: put ${studio.fillersRemoved} back", false) { studio.undoFillers() }
+            else if (studio.fillers > 0) Choice("Remove ${studio.fillers} × um, අහ්", true) { editing = null; studio.removeFillers() }
             Choice("Match to voice", false) { studio.matchToVoice() }
-            Spacer(Modifier.weight(1f))
             Choice("Earlier", false) { studio.shift(-100) }
             Choice("Later", false) { studio.shift(100) }
         }
+        } }
         LazyColumn(Modifier.weight(1f), list, PaddingValues(16.dp, 4.dp, 16.dp, 28.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(shown, key = { it.first }) { cue ->
-                CueRow(studio, cue, cue.first == current, editing == cue.first, Modifier.animateItem(), { editing = cue.first; studio.player.pause(); studio.player.seekTo(cue.startMs) }) { text ->
+                CueRow(studio, cue, cue.first == current, editing == cue.first, Modifier.animateItem(), { editing = cue.first; studio.player.pause(); studio.player.seekTo(cue.startMs) }) { text, english ->
                     editing = null
-                    if (text != null && text != cue.text) studio.editCue(cue, text)
+                    if (english != null) studio.editEnglish(cue, english)
+                    if (text != cue.text) studio.editCue(cue, text)
                 }
             }
         }
@@ -421,7 +440,7 @@ private fun WordsTab(studio: Studio, playback: Playback) {
 }
 
 @Composable
-private fun CueRow(studio: Studio, cue: Cue, current: Boolean, editing: Boolean, modifier: Modifier, onEdit: () -> Unit, onDone: (String?) -> Unit) {
+private fun CueRow(studio: Studio, cue: Cue, current: Boolean, editing: Boolean, modifier: Modifier, onEdit: () -> Unit, onDone: (String, String?) -> Unit) {
     val back by animateColorAsState(if (current) Color(0xFF4A362B) else ClayHigh, label = "cue")
     val doubtful = cue.words.any { it.unsure }
     Column(modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(back)) {
@@ -432,12 +451,14 @@ private fun CueRow(studio: Studio, cue: Cue, current: Boolean, editing: Boolean,
             }
             if (editing) CueField(studio, cue, onDone)
             else {
-                Text(buildAnnotatedString {
+                Column(Modifier.weight(1f).clickable(onClickLabel = "Change the words", onClick = onEdit).padding(6.dp, 18.dp, 14.dp, 18.dp)) { Text(buildAnnotatedString {
                     cue.words.forEachIndexed { i, w ->
                         if (i > 0) append(" ")
                         if (w.unsure) withStyle(SpanStyle(color = OnFlame, background = Sun)) { append(w.text) } else append(w.text)
                     }
-                }, Modifier.weight(1f).clickable(onClickLabel = "Change the words", onClick = onEdit).padding(6.dp, 18.dp, 14.dp, 18.dp), Cream, style = MaterialTheme.typography.bodyLarge)
+                }, color = Cream, style = MaterialTheme.typography.bodyLarge)
+                    if (cue.english.isNotEmpty()) Text(cue.english, Modifier.padding(top = 2.dp), Sand, style = MaterialTheme.typography.bodySmall)
+                }
                 if (doubtful) IconButton({ studio.confirmCue(cue) }) { Icon(Icons.Filled.Check, "These words are right", tint = Sun) }
             }
         }
@@ -457,30 +478,58 @@ private fun Touches(studio: Studio, cue: Cue) {
     }
 }
 
+/** A word that was typed in English letters, where it begins, and what is in the text for it now. */
+private data class Typed(val start: Int, val typed: String, val placed: String)
+
 @Composable
-private fun androidx.compose.foundation.layout.RowScope.CueField(studio: Studio, cue: Cue, onDone: (String?) -> Unit) {
+private fun androidx.compose.foundation.layout.RowScope.CueField(studio: Studio, cue: Cue, onDone: (String, String?) -> Unit) {
     var value by remember { mutableStateOf(TextFieldValue(cue.text, TextRange(cue.text.length))) }
+    val before = studio.englishOf(cue)
+    var english by remember { mutableStateOf(before) }
+    var last by remember { mutableStateOf<Typed?>(null) }
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { focus.requestFocus() }
-    val finish = {
-        // The last word has no space after it yet. Only words typed just now are changed.
-        val words = value.text.split(' ')
-        val last = words.last()
-        onDone(if (studio.singlish && last.isNotEmpty() && last !in Words.split(cue.text)) (words.dropLast(1) + Singlish.word(last)).joinToString(" ") else value.text)
-    }
-    OutlinedTextField(value, { next -> value = if (studio.singlish) singlish(value, next) else next }, Modifier.weight(1f).padding(vertical = 6.dp).focusRequester(focus),
-        textStyle = MaterialTheme.typography.bodyLarge, shape = RoundedCornerShape(14.dp),
-        keyboardOptions = KeyboardOptions(KeyboardCapitalization.None, autoCorrectEnabled = !studio.singlish, imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { finish() }))
-    IconButton(finish) { Icon(Icons.Filled.Check, "Save", tint = Flame) }
-}
+    // Only words typed just now are changed, never the ones that were there before.
+    val old = remember { Words.split(cue.text).toSet() }
+    fun shown(typed: String) = if (typed in old || studio.staysEnglish(typed)) typed else Singlish.word(typed)
 
-/** When a space has just been typed, changes the word before it into Sinhala. */
-internal fun singlish(before: TextFieldValue, after: TextFieldValue): TextFieldValue {
-    val at = after.selection.start
-    if (after.text.length != before.text.length + 1 || at < 2 || after.text[at - 1] != ' ' || after.text[at - 2] == ' ') return after
-    val start = after.text.lastIndexOf(' ', at - 2) + 1
-    val sinhala = Singlish.word(after.text.substring(start, at - 1))
-    return TextFieldValue(after.text.substring(0, start) + sinhala + after.text.substring(at - 1), TextRange(start + sinhala.length + 1))
+    // The word at the end of what was typed. It has no space after it yet.
+    val at = value.selection.start
+    val start = value.text.lastIndexOf(' ', at - 1) + 1
+    val now = value.text.substring(start, at).takeIf { at == value.text.length || value.text[at] == ' ' }.orEmpty()
+    val open = if (studio.singlish && now !in old && Singlish.word(now) != now) Typed(start, now, now) else null
+    val choice = open ?: last?.takeIf { value.text.startsWith(it.placed + " ", it.start) && at <= it.start + it.placed.length + 1 }
+
+    val finish = {
+        val text = if (open == null) value.text else value.text.replaceRange(open.start, open.start + open.placed.length, shown(open.typed))
+        onDone(text, english.takeIf { it != before })
+    }
+    Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
+        OutlinedTextField(value, { next ->
+            val space = next.selection.start - 1
+            if (open != null && next.text.length == value.text.length + 1 && next.text.getOrNull(space) == ' ' && space == at) {
+                val placed = shown(open.typed)
+                last = Typed(open.start, open.typed, placed)
+                value = TextFieldValue(next.text.replaceRange(open.start, space, placed), TextRange(open.start + placed.length + 1))
+            } else value = next
+        }, Modifier.fillMaxWidth().focusRequester(focus),
+            textStyle = MaterialTheme.typography.bodyLarge, shape = RoundedCornerShape(14.dp),
+            keyboardOptions = KeyboardOptions(KeyboardCapitalization.None, autoCorrectEnabled = !studio.singlish, imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { finish() }))
+        if (choice != null) Row(Modifier.padding(top = 6.dp).horizontalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
+            val placed = if (choice === open) shown(choice.typed) else choice.placed
+            for (text in listOf(Singlish.word(choice.typed), choice.typed)) Choice(text, text == placed) {
+                studio.chooseSpelling(choice.typed, english = text == choice.typed)
+                val end = choice.start + choice.placed.length
+                val rest = value.text.substring(end).let { if (it.startsWith(" ")) it else " $it" }
+                value = TextFieldValue(value.text.substring(0, choice.start) + text + rest, TextRange(choice.start + text.length + 1))
+                last = Typed(choice.start, choice.typed, text)
+            }
+        }
+        if (studio.project?.style?.english == true) OutlinedTextField(english, { english = it }, Modifier.fillMaxWidth().padding(top = 6.dp), label = { Text("English line") },
+            textStyle = MaterialTheme.typography.bodyMedium, shape = RoundedCornerShape(14.dp),
+            keyboardOptions = KeyboardOptions(KeyboardCapitalization.Sentences, imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { finish() }))
+    }
+    IconButton(finish) { Icon(Icons.Filled.Check, "Save", tint = Flame) }
 }
 
 // ---- Export ----

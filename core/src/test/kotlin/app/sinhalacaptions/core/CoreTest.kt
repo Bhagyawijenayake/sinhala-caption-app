@@ -80,11 +80,51 @@ class CoreTest {
             "rata" to "රට", "wathura" to "වතුර", "amma" to "අම්ම", "kaemathi" to "කැමති",
         )) assertEquals(sinhala, Singlish.word(typed), typed)
         assertEquals("මම අද", Singlish.text("mama ada"))
+        for (w in listOf("video", "Phone", "subscribe!")) assertTrue(Singlish.staysEnglish(w), w)
+        for (w in listOf("mama", "eka", "lassanai", "one", "api", "me")) assertFalse(Singlish.staysEnglish(w), w)
+        assertTrue(Singlish.staysEnglish("Akuru", setOf("akuru")))
+    }
+
+    @Test fun removesOnlyThinkingSounds() {
+        for (w in listOf("um", "Uhh,", "umm", "hmm", "අ", "අහ්", "අම්...", "ම්ම්", "හ්ම්", "ආහ්", "අාා")) assertTrue(Fillers.isFiller(w), w)
+        for (w in listOf("ආ", "ඒ", "ම", "මම", "අපි", "අම්මා", "එක", "hey", "me", "oh", "ඉතින්", "A", "ඔව්", "මම්", "2")) assertFalse(Fillers.isFiller(w), w)
+        val words = Words.fromLines(listOf(Caption(0, 900, "අ අද umm"), Caption(1000, 1500, "ම්ම්"), Caption(2000, 3000, "ලස්සන video")))
+        val left = Fillers.remove(words)
+        assertEquals(3, Fillers.count(words)); assertEquals(listOf("අද", "ලස්සන", "video"), left.map { it.text })
+        assertEquals(words[1], left[0])
+    }
+
+    @Test fun remembersCorrections() {
+        val made = Corrections.between(Words.split("මේ මාවල් film එක iphone. බලන්න"), Words.split("මේ Marvel film එක iPhone. බලන්නේ"))
+        assertEquals(listOf(Correction("මාවල්", "Marvel", true), Correction("iphone", "iPhone", true), Correction("බලන්න", "බලන්නේ", false)), made)
+        assertEquals("(Marvel) iPhone! බලන්න මාවල්ගේ", Corrections.apply("(මාවල්) Iphone! බලන්න මාවල්ගේ", made))
+        assertEquals(emptyList(), Corrections.between(listOf("a"), listOf("b", "c")))
+        assertEquals(false, Corrections.between(listOf("in"), listOf("on")).single().always)
+        val known = Corrections.learn(emptyList(), made, emptySet())
+        // Changing the word again in the same video corrects the correction, and changing it back forgets it.
+        assertTrue(Correction("මාවල්", "MARVEL", true) in Corrections.learn(known, listOf(Correction("Marvel", "MARVEL", true)), known.toSet()))
+        assertTrue(Corrections.learn(known, listOf(Correction("Marvel", "මාවල්", true)), known.toSet()).none { it.heard == "මාවල්" })
+        // In another video it is a new correction.
+        assertEquals(4, Corrections.learn(known, listOf(Correction("Marvel", "Morbius", false)), emptySet()).size)
+        assertEquals(known, Corrections.fromJson(Corrections.toJson(known)))
+        val prompt = Prompts.check(listOf(Caption(0, 1, "a")), Topic("t", emptyList()), known)
+        assertTrue("- මාවල් → Marvel" in prompt)
+        assertFalse("→" in Prompts.check(listOf(Caption(0, 1, "a")), Topic("t", emptyList())))
+    }
+
+    @Test fun writesEnglishSentences(): Unit = withServer(200 to answer("""{"subtitles":[{"from":0,"to":1,"text":" Today we watch "},{"from":1,"to":2,"text":"overlap"},{"from":2,"to":2,"text":"a video."},{"from":9,"to":9,"text":"no such line"}]}""")) { url, bodies ->
+        val words = Words.fromLines(listOf(Caption(0, 900, "අද අපි"), Caption(900, 1500, "බලමු"), Caption(3000, 4000, "ලස්සන video එකක්")))
+        val english = Gemini(listOf("k"), listOf("m"), url).english(words, Topic("t", listOf("n")))
+        assertEquals(listOf(English(0, 1, "Today we watch"), English(2, 2, "a video.")), english)
+        assertEquals(listOf("Today we watch", "a video."), Words.group(words, 3, english).map { it.english })
+        assertEquals(listOf(English(0, 1, "Hi"), english[1]), Translation.edit(english, 1, "Hi "))
+        assertEquals(listOf(english[1]), Translation.edit(english, 0, ""))
+        assertEquals(3, Translation.edit(english, 5, "New").size)
     }
 
     @Test fun projectsComeBackTheSame() {
         val p = Project("1", "n", "content://v", 5, 6000, "h", "t", "a, b", true, spoken.map { it.copy(strong = it.line == 1, emoji = "🎬") }, Style.PRESETS[2].copy(across = 0.4f, strong = false, strongColor = 7, emojis = true),
-            listOf(Sound(3, "ding", "Ding", 900, 0.5f, 1064, true), Sound(4, "/files/a.m4a", "a", 100, 1f, 60, false)), autoSounds = true, decorated = true)
+            listOf(Sound(3, "ding", "Ding", 900, 0.5f, 1064, true), Sound(4, "/files/a.m4a", "a", 100, 1f, 60, false)), autoSounds = true, decorated = true, english = listOf(English(0, 1, "Hi")))
         assertEquals(listOf(900L, 100L), p.heard.map { it.atMs }); assertEquals(1, p.copy(autoSounds = false).heard.size)
         assertEquals(p, Project.fromJson(p.toJson()))
     }

@@ -76,6 +76,8 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -368,6 +370,8 @@ private fun ProjectCard(studio: Studio, p: Project, modifier: Modifier, picked: 
 @Composable
 private fun SettingsSheet(studio: Studio, onClose: () -> Unit) {
     var models by remember { mutableStateOf(false) }
+    var words by remember { mutableStateOf(false) }
+    if (words) return CorrectionsSheet(studio, onClose)
     ModalBottomSheet(onClose, containerColor = Clay) {
         Column(Modifier.padding(horizontal = 20.dp).padding(bottom = 28.dp)) {
             Text("Settings", Modifier.padding(bottom = 14.dp), Cream, style = MaterialTheme.typography.headlineSmall)
@@ -379,8 +383,34 @@ private fun SettingsSheet(studio: Studio, onClose: () -> Unit) {
                     Studio.MODELS.forEachIndexed { i, m -> Choice(m.second.removePrefix("Gemini "), i == studio.model, Modifier.padding(bottom = 8.dp)) { studio.chooseModel(i) } }
                 }
             }
+            SettingRow(Icons.Filled.Edit, Color(0xFFB98CFF), "My corrections", when (val n = studio.corrections.size) { 0 -> "Words you fix are remembered here"; 1 -> "1 word remembered"; else -> "$n words remembered" }) { words = true }
             SettingRow(Icons.Filled.PlayArrow, Color(0xFF6FC3FF), "Sample video", "Try the styles without using your own video") { onClose(); studio.openSample() }
             SettingRow(Icons.Filled.Refresh, Color(0xFF3DF58C), "Updates", "Version ${BuildConfig.VERSION_NAME}. Tap to look for a new one") { onClose(); studio.lookForUpdate(asked = true) }
+        }
+    }
+}
+
+/** The words that the person fixed before, and whether each one is always replaced. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun CorrectionsSheet(studio: Studio, onClose: () -> Unit) {
+    ModalBottomSheet(onClose, sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = Clay) {
+        Column(Modifier.padding(horizontal = 20.dp).padding(bottom = 28.dp)) {
+            Text("My corrections", color = Cream, style = MaterialTheme.typography.headlineSmall)
+            Text(if (studio.corrections.isEmpty()) "Fix a wrong word in your captions, and new videos will get it right." else "Google is told about these words in new videos. \"Always\" changes the word every time, even if Google gets it wrong again.",
+                Modifier.padding(top = 6.dp, bottom = 14.dp), Sand, style = MaterialTheme.typography.bodyMedium)
+            LazyColumn(Modifier.heightIn(max = 460.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(studio.corrections, key = { it.heard }) { c ->
+                    Row(Modifier.animateItem().fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(ClayHigh).padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f).padding(vertical = 10.dp)) {
+                            Text(c.right, color = Cream, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("not ${c.heard}", color = Sand, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        FilterChip(c.always, { studio.alwaysCorrect(c, !c.always) }, { Text("Always") })
+                        IconButton({ studio.forgetCorrection(c) }) { Icon(Icons.Filled.Delete, "Forget ${c.right}", tint = Sand) }
+                    }
+                }
+            }
         }
     }
 }
@@ -428,7 +458,7 @@ fun SetupScreen(studio: Studio) {
 fun WorkingScreen(studio: Studio) {
     BackHandler { studio.stopWork() }
     val names = mapOf(Stage.SOUND to "Reading the sound", Stage.LISTEN to "Writing what is said", Stage.TOPIC to "Finding the topic and names",
-        Stage.CHECK to "Fixing mistakes", Stage.TIMING to "Matching the words to the voice", Stage.EXTRAS to "Choosing important words, emojis and sounds")
+        Stage.CHECK to "Fixing mistakes", Stage.TIMING to "Matching the words to the voice", Stage.EXTRAS to "Choosing important words, emojis and sounds", Stage.ENGLISH to "Writing the English line")
     val stages = studio.stages
     val now = stages.indexOf(studio.stage)
     Column(Modifier.fillMaxSize().padding(24.dp), Arrangement.Center, Alignment.CenterHorizontally) {

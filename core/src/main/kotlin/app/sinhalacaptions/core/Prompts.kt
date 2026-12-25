@@ -31,7 +31,7 @@ ${hintLine(hint)}
 Transcript:
 $transcript"""
 
-    fun check(lines: List<Caption>, topic: Topic): String {
+    fun check(lines: List<Caption>, topic: Topic, known: List<Correction> = emptyList()): String {
         val numbered = JSONArray()
         lines.forEachIndexed { i, line -> numbered.put(JSONObject().put("id", i).put("text", line.text)) }
         return """You are checking captions for a video that mixes Sinhala and English. Listen to the audio again and compare it with every caption line below.
@@ -40,7 +40,7 @@ Video topic: ${topic.summary}
 Names and terms that may be spoken: ${topic.words.joinToString(", ")}
 
 Fix misheard words, spelling mistakes, and words written in the wrong alphabet. Use the topic to decide between words that sound alike. If a word sounds like a name or term in the list, use that spelling. Never insert a listed name that is not heard in the audio.
-
+${if (known.isEmpty()) "" else "\nThe person corrected these words in earlier videos, from the wrong form to the right one. Expect the right form here too. Keep the other form only when the audio and the sentence clearly need it.\n${Corrections.forPrompt(known)}\n"}
 $WRITING_RULES
 
 Answer rules:
@@ -72,6 +72,23 @@ Captions:
 ${(0 until lines.length()).joinToString("\n") { lines.getString(it) }}"""
     }
 
+    fun english(lines: List<Caption>, ids: List<Int>, topic: Topic): String {
+        val numbered = lines.indices.joinToString("\n") { "${ids[it]}: ${lines[it].text}" }
+        return """These are the captions of a video in spoken Sinhala mixed with English, one short line after another. Write English subtitles for them.
+
+Video topic: ${topic.summary}
+Names and terms: ${topic.words.joinToString(", ")}
+
+- One subtitle covers the neighbouring lines that belong together, because a single line is often only a part of a sentence. "from" and "to" are the numbers of its first and last line.
+- Cover all lines in order, without overlaps. At most 12 English words in one subtitle. Split longer sentences where it sounds natural.
+- Write natural, everyday English with the same feeling as the speaker. Say what is meant, not word for word, and add nothing.
+- Keep names and terms as they are spelled above.
+- Leave out lines that are already completely in English.
+
+Lines:
+$numbered"""
+    }
+
     private fun hintLine(hint: String) =
         if (hint.isBlank()) "" else "\nThe person who made the video says this about its topic, names and words: ${hint.trim()}\n"
 
@@ -91,6 +108,7 @@ ${(0 until lines.length()).joinToString("\n") { lines.getString(it) }}"""
         "emojis" to list(obj("id" to type("INTEGER"), "emoji" to type("STRING"))),
         "sounds" to list(obj("id" to type("INTEGER"), "sound" to type("STRING").put("enum", JSONArray(Effects.byId.keys)))),
     )
+    val englishSchema = obj("subtitles" to list(obj("from" to type("INTEGER"), "to" to type("INTEGER"), "text" to type("STRING"))))
     val checkSchema = obj(
         "lines" to list(obj("id" to type("INTEGER"), "text" to type("STRING"), "doubts" to list(type("STRING"))))
     )

@@ -121,7 +121,8 @@ fun VideoStage(studio: Studio, playing: Boolean, time: State<Long>, modifier: Mo
                         val c = it.nativeCanvas
                         c.save()
                         c.scale(size.width / info.width, size.height / info.height)
-                        where = painter.draw(c, cue, at, style, info.width, info.height)
+                        // A paused caption stays in view, also at its very end.
+                        where = painter.draw(c, cue, at, if (style.leave && !isPlaying && !sample) style.copy(leave = false) else style, info.width, info.height)
                         c.restore()
                     }
                     if (dragging) drawRoundRect(
@@ -192,9 +193,12 @@ fun StyleSample(style: Style, fonts: Fonts, clock: State<Long>, modifier: Modifi
     val painter = remember { CaptionPainter(fonts) }
     val cues: List<Cue> = remember(style.wordsPerCue) { Words.group(sampleWords, if (style.wordsPerCue == Words.AUTO) 3 else minOf(style.wordsPerCue, 3)) }
     val shown = remember(style) { style.copy(across = 0.5f, position = 0.5f, size = (style.size * 2.5f).coerceIn(0.17f, 0.27f)) }
+    // Between two rounds the last words stay instead of leaving an empty card.
+    val still = remember(shown) { shown.copy(leave = false) }
     Canvas(modifier) {
         val t = clock.value % (sampleWords.last().endMs + 500)
-        val cue = Words.at(cues, t) ?: cues.last()
-        drawIntoCanvas { painter.draw(it.nativeCanvas, cue, t, shown, size.width.toInt(), size.height.toInt()) }
+        val now = Words.at(cues, t)
+        val cue = now ?: cues.last()
+        drawIntoCanvas { painter.draw(it.nativeCanvas, cue, t, if (now == null) still else shown, size.width.toInt(), size.height.toInt()) }
     }
 }

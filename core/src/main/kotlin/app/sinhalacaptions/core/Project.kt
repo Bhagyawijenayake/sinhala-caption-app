@@ -21,6 +21,7 @@ data class Project(
     val autoSounds: Boolean = false,
     /** True once important words, emojis and sounds have been suggested for these words. */
     val decorated: Boolean = false,
+    val english: List<English> = emptyList(),
 ) {
     val heard get() = sounds.filter { !it.auto || autoSounds }
 
@@ -31,6 +32,7 @@ data class Project(
             JSONArray().put(it.text).put(it.startMs).put(it.endMs).put(it.line).put(it.unsure).put(it.strong).put(it.emoji)
         }))
         .put("sounds", JSONArray(sounds.map { it.toJson() })).put("autoSounds", autoSounds).put("decorated", decorated)
+        .put("english", JSONArray(english.map { JSONArray().put(it.from).put(it.to).put(it.text) }))
         .toString()
 
     companion object {
@@ -45,6 +47,7 @@ data class Project(
                 },
                 Style.fromJson(j.getJSONObject("style")),
                 j.optJSONArray("sounds")?.objects().orEmpty().map(Sound::fromJson), j.optBoolean("autoSounds"), j.optBoolean("decorated"),
+                j.optJSONArray("english")?.let { a -> (0 until a.length()).map { a.getJSONArray(it) } }.orEmpty().map { English(it.getInt(0), it.getInt(1), it.getString(2)) },
             )
         }
     }
