@@ -117,6 +117,36 @@ class PhoneTest {
         save(b, "moving")
     }
 
+    /** Long words, big text and captions dragged to a side must never be cut off, in any look and at any moment. */
+    @Test fun longWordsStayInsideTheVideo() {
+        val w = 180; val h = 320; val edge = 120
+        val b = Bitmap.createBitmap(w + 2 * edge, h, Bitmap.Config.ARGB_8888)
+        val pixels = IntArray(b.width * h)
+        val problems = mutableListOf<String>()
+        val texts = listOf("විශ්වවිද්‍යාලයේදී ප්‍රජාතන්ත්‍රවාදීකරණයෙන් congratulations", "අද internationalization එක")
+        for (look in Style.PRESETS) {
+            var worst = 0; var why = ""
+            for (size in listOf(look.size, 0.16f)) for (across in listOf(0.5f, 0.05f)) for (strong in listOf(false, true)) for (text in texts) {
+                val painter = CaptionPainter(fonts)
+                val style = look.copy(size = size, across = across, position = 0.5f)
+                val words = cue(text).words.map { it.copy(strong = strong) }
+                for (one in Words.group(words, look.wordsPerCue)) for (at in listOf(20L, 80, 160, 300, 480, 540, 700, 1080, 1300)) {
+                    if (one.startMs + at >= one.endMs) continue
+                    b.eraseColor(0)
+                    painter.draw(Canvas(b).apply { translate(edge.toFloat(), 0f) }, one, one.startMs + at, style, w, h)
+                    b.getPixels(pixels, 0, b.width, 0, 0, b.width, h)
+                    // Soft light and shadow may fade out over the side, solid letters may not.
+                    var out = 0
+                    for (y in 0 until h step 2) for (x in 0 until b.width) if ((x < edge || x >= edge + w) && Color.alpha(pixels[y * b.width + x]) > 150) out = maxOf(out, if (x < edge) edge - x else x - edge - w + 1)
+                    if (out > worst) { worst = out; why = "size $size across $across strong $strong at $at '${one.text}'" }
+                }
+            }
+            if (worst > 0) problems += "${look.preset}: $worst px, $why"
+        }
+        problems.forEach { println("OUTSIDE $it") }
+        assertTrue("${problems.size} looks go outside: ${problems.joinToString()}", problems.isEmpty())
+    }
+
     /** The English line below captions with different heights, near the bottom, and with a long sentence. */
     @Test fun drawsTheEnglishLine() {
         val b = Bitmap.createBitmap(1620, 4 * 480, Bitmap.Config.ARGB_8888).apply { eraseColor(0xFF33414A.toInt()) }

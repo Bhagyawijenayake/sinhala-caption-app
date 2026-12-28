@@ -1,7 +1,7 @@
 {
-  "versionCode": 7,
-  "versionName": "0.6",
-  "notes": "12 new moving looks. An English line under the Sinhala. Singlish typing keeps English words like video in English. Remove um sounds with one tap. Words you correct are remembered for new videos.",
-  "apk": "sinhala-captions.apk?v=7",
-  "sha256": "985d0a6dcc67c851e1bb3cf525531a991deed6ab0c84a88755eaf6267d0d271d"
+  "versionCode": 8,
+  "versionName": "0.6.1",
+  "notes": "Long words now fit inside the video by themselves, in every look, also while they move.",
+  "apk": "sinhala-captions.apk?v=8",
+  "sha256": "0ed92aa3172c0c25c9695c7dff03198176ff2403d028b1d7c3019c54b70d7ea4"
 }

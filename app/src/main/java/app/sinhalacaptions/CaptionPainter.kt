@@ -8,6 +8,7 @@ import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RadialGradient
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
 import android.icu.text.BreakIterator
@@ -31,8 +32,8 @@ import kotlin.math.sin
  */
 class CaptionPainter(private val fonts: Fonts) {
     private class Placed(val text: String, val left: Float, val baseline: Float, val width: Float, val scale: Float)
-    private data class Key(val words: List<String>, val strong: List<Boolean>, val font: String, val size: Float, val outline: Float, val marker: Boolean, val stack: Boolean, val width: Int, val height: Int)
-    private class Layout(val size: Float, val words: List<Placed>, val width: Float, val height: Float, val ascent: Float, val descent: Float)
+    private data class Key(val words: List<String>, val strong: List<Boolean>, val font: String, val size: Float, val outline: Float, val marker: Boolean, val stack: Boolean, val side: Float, val width: Int, val height: Int)
+    private class Layout(val size: Float, val words: List<Placed>, val width: Float, val height: Float, val ascent: Float, val descent: Float, val over: Float)
 
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG)
     private val edge = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
@@ -61,7 +62,8 @@ class CaptionPainter(private val fonts: Fonts) {
         val halfW = l.width / 2 + pad
         val halfH = l.height / 2 + pad * 0.7f
         // Keep the whole caption inside the picture wherever it was dragged to.
-        val cx = (style.across * width).coerceIn(min(halfW, width / 2f), max(width - halfW, width / 2f))
+        val reach = max(halfW, l.width / 2 + side(style) * l.size + l.over)
+        val cx = (style.across * width).coerceIn(min(reach, width / 2f), max(width - reach, width / 2f))
         val cy = (style.position * height).coerceIn(min(halfH, height / 2f), max(height - halfH, height / 2f))
         val bounds = RectF(cx - halfW, cy - halfH, cx + halfW, cy + halfH)
 
@@ -87,11 +89,11 @@ class CaptionPainter(private val fonts: Fonts) {
         canvas.save()
         when (style.motion) {
             Motion.FADE -> alpha = eased
-            Motion.POP -> { alpha = min(1f, enter * 3); (0.72f + 0.28f * overshoot(enter)).let { canvas.scale(it, it, cx, cy) } }
+            Motion.POP -> { alpha = min(1f, enter * 3); canvas.grow(0.72f + 0.28f * overshoot(enter), cx, cy, cx, reach, width) }
             Motion.RISE -> { alpha = eased; canvas.translate(0f, (1 - eased) * l.size * 0.9f) }
             Motion.BOUNCE -> { alpha = min(1f, enter * 4); canvas.translate(0f, -(1 - spring(enter)) * l.size * 0.8f) }
             Motion.FLICKER -> alpha = flicker(timeMs - cue.startMs)
-            Motion.SLAM -> { alpha = min(1f, enter * 2.5f); (1.6f - 0.6f * overshoot(min(1f, enter * 1.3f))).let { canvas.scale(it, it, cx, cy) } }
+            Motion.SLAM -> { alpha = min(1f, enter * 2.5f); canvas.grow(1.6f - 0.6f * overshoot(min(1f, enter * 1.3f)), cx, cy, cx, reach, width) }
             Motion.NONE, Motion.TYPE, Motion.WORDS, Motion.BLUR, Motion.SLIDE, Motion.SWEEP, Motion.HEAT, Motion.DROP, Motion.ZOOM -> Unit
         }
         if (style.leave) {
@@ -138,6 +140,8 @@ class CaptionPainter(private val fonts: Fonts) {
             val step = if (on) ((timeMs - cue.words[i].startMs) / WORD_MS.toFloat()).coerceIn(0f, 1f) else 0f
             val rise = 1 - (1 - step).pow(3)
             canvas.save()
+            val middle = word.left + word.width / 2
+            val half = word.width / 2 + side(style) * l.size + l.over
             // Some captions come in word by word instead of all at once.
             var alpha = alpha
             var blur = 0f
@@ -150,13 +154,13 @@ class CaptionPainter(private val fonts: Fonts) {
                     val t = ((timeMs - cue.words[i].startMs) / WORD_POP_MS.toFloat()).coerceIn(0f, 1f)
                     val scale = 0.55f + 0.45f * overshoot(t)
                     alpha *= min(1f, t * 3)
-                    canvas.scale(scale, scale, word.left + word.width / 2, word.baseline + l.ascent / 3)
+                    canvas.grow(scale, middle, word.baseline + l.ascent / 3, cx + middle, half, width)
                 }
                 Motion.BLUR, Motion.SLIDE -> {
                     val t = ((timeMs - cue.startMs - i * STAGGER_MS) / ENTER_MS.toFloat()).coerceIn(0f, 1f)
                     val soft = 1 - (1 - t).pow(3)
                     alpha *= soft
-                    if (style.motion == Motion.BLUR) blur = (1 - soft) * l.size * 0.3f else canvas.translate(-(1 - soft) * l.size * 1.2f, 0f)
+                    if (style.motion == Motion.BLUR) blur = (1 - soft) * l.size * 0.3f else canvas.translate(-min((1 - soft) * l.size * 1.2f, max(0f, cx + middle - half)), 0f)
                 }
                 Motion.SWEEP -> {
                     // The word is uncovered by a moving light, which leaves a tail behind.
@@ -189,7 +193,7 @@ class CaptionPainter(private val fonts: Fonts) {
                     val near = (1 - t).pow(3)
                     alpha *= min(1f, t * 2.5f)
                     blur = near * l.size * 0.35f
-                    (1 + 1.1f * near).let { canvas.scale(it, it, word.left + word.width / 2, word.baseline + l.ascent / 3) }
+                    canvas.grow(1 + 1.1f * near, middle, word.baseline + l.ascent / 3, cx + middle, half, width)
                     cool = ((since - ZOOM_MS * 0.5f) / 300f).coerceIn(0f, 1f)
                 }
                 Motion.TYPE -> if (i == active) letters = typed(word.text, cue.words[i], timeMs)
@@ -205,7 +209,7 @@ class CaptionPainter(private val fonts: Fonts) {
             }
             if (on && style.highlight == Highlight.GROW) {
                 val grow = 1 + 0.16f * overshoot(step)
-                canvas.scale(grow, grow, word.left + word.width / 2, word.baseline + l.ascent / 3)
+                canvas.grow(grow, middle, word.baseline + l.ascent / 3, cx + middle, half, width)
             }
             if (on && style.highlight == Highlight.MARKER) {
                 shape.color = style.highlightColor
@@ -273,11 +277,32 @@ class CaptionPainter(private val fonts: Fonts) {
         when (style.decor) {
             Decor.NONE -> Unit
             Decor.FLOWER -> araliya(canvas, -halfW, -halfH, l.size * 0.5f * overshoot(((timeMs - cue.startMs - 90) / 300f).coerceIn(0f, 1f)), alpha)
-            Decor.STARS -> stars(canvas, l, style.highlightColor, timeMs, alpha * enter)
+            Decor.STARS -> stars(canvas, l, style.highlightColor, timeMs, alpha * enter, cx, width)
             Decor.RAYS -> l.words.getOrNull(active)?.let { rays(canvas, it, l, style.highlightColor, (timeMs - cue.words[active].startMs) / RAYS_MS, alpha) }
         }
         canvas.restore()
         return bounds
+    }
+
+    /** How far a look draws past the sides of its words, as a share of the text size. */
+    private fun side(style: Style): Float = maxOf(
+        style.outline / 2 + 0.09f * style.depth,
+        if (style.boxColor != 0) 0.42f + if (style.decor == Decor.FLOWER) 0.6f else 0.03f else 0f,
+        when (style.highlight) { Highlight.MARKER, Highlight.FLASH -> 0.17f; Highlight.FRAME -> 0.26f; else -> 0f },
+        when (style.motion) { Motion.SWEEP -> 0.15f; Motion.BLUR -> 0.3f; Motion.ZOOM -> 0.4f; else -> 0f },
+        if (style.decor == Decor.RAYS) 0.6f else 0f,
+    )
+
+    /**
+     * Scales around ([x], [y]) without leaving the picture. [at] is where the middle is in the picture, and [half] is
+     * half of the width. A caption near a side moves inwards while it is big, and a wide one grows less.
+     */
+    private fun Canvas.grow(wanted: Float, x: Float, y: Float, at: Float, half: Float, width: Int) {
+        val room = width * 0.485f
+        val scale = if (wanted > 1) min(wanted, max(1f, room / half)) else wanted
+        val need = min(half * scale + width * 0.015f, width / 2f)
+        if (scale > 1) translate(at.coerceIn(need, width - need) - at, 0f)
+        scale(scale, scale, x, y)
     }
 
     /** The light of SWEEP: a bright line with a coloured tail to its left. */
@@ -344,12 +369,12 @@ class CaptionPainter(private val fonts: Fonts) {
     }
 
     /** Four-pointed stars around the caption that grow and shrink in turn. */
-    private fun stars(canvas: Canvas, l: Layout, color: Int, timeMs: Long, alpha: Float) {
+    private fun stars(canvas: Canvas, l: Layout, color: Int, timeMs: Long, alpha: Float, middle: Float, width: Int) {
         for ((i, spot) in STARS.withIndex()) {
             val (sx, sy, big) = spot
             val wave = 0.55f + 0.45f * cos((timeMs / 900f + i * 0.37f) * 2 * PI.toFloat())
             val r = l.size * 0.24f * big * (0.45f + 0.55f * wave)
-            val x = sx * (l.width / 2 + l.size * 0.42f)
+            val x = (sx * (l.width / 2 + l.size * 0.42f)).coerceIn(r - middle, width - r - middle)
             val y = sy * (l.height / 2 + l.size * 0.05f)
             star.reset()
             star.moveTo(x, y - r)
@@ -474,15 +499,28 @@ class CaptionPainter(private val fonts: Fonts) {
 
     /** Places the words around the middle of the caption, on as many rows as they need. */
     private fun layoutFor(cue: Cue, style: Style, width: Int, height: Int): Layout {
-        val wanted = Key(cue.words.map { it.text }, cue.words.map { style.strong && it.strong }, style.font, style.size, style.outline, style.highlight in listOf(Highlight.MARKER, Highlight.FLASH, Highlight.FRAME), style.stack && cue.words.size <= 4, width, height)
+        val wanted = Key(cue.words.map { it.text }, cue.words.map { style.strong && it.strong }, style.font, style.size, style.outline, style.highlight in listOf(Highlight.MARKER, Highlight.FLASH, Highlight.FRAME), style.stack && cue.words.size <= 4, side(style), width, height)
         layout?.let { if (key == wanted) return it }
         fill.typeface = fonts.typeface(style.font)
-        var size = min(width, height) * style.size
+        val full = min(width, height) * style.size
+        var made = place(wanted, full, style)
+        // Many rows of big words on a wide video can be taller than the picture.
+        if (made.height > height * 0.9f) made = place(wanted, full * height * 0.9f / made.height, style)
+        return made.also { layout = it; key = wanted }
+    }
+
+    private fun place(wanted: Key, size: Float, style: Style): Layout {
         fill.textSize = size
-        val room = width * 0.88f
-        val scales = wanted.strong.map { if (it) STRONG else 1f }
-        val widest = wanted.words.indices.maxOf { fill.measureText(wanted.words[it]) * scales[it] }
-        if (widest > room) { size *= room / widest; fill.textSize = size }
+        val room = max(wanted.width * 0.5f, min(wanted.width * 0.88f, wanted.width * 0.97f - 2 * wanted.side * size))
+        // Some letters reach past the space that the font keeps for them.
+        val ink = Rect()
+        val overs = wanted.words.map { word ->
+            fill.getTextBounds(word, 0, word.length, ink)
+            maxOf(0f, -ink.left.toFloat(), ink.right - fill.measureText(word))
+        }
+        // A word that is too long becomes smaller by itself. The other words keep their size.
+        val scales = wanted.words.mapIndexed { i, word -> min(if (wanted.strong[i]) STRONG else 1f, room / max(1f, fill.measureText(word) + 2 * overs[i])) }
+        val over = overs.indices.maxOf { overs[it] * scales[it] }
 
         // Some fonts have a very narrow space, which makes Sinhala words run together.
         val space = maxOf(fill.measureText(" "), size * 0.24f).coerceAtMost(size * 0.36f) +
@@ -509,7 +547,7 @@ class CaptionPainter(private val fonts: Fonts) {
             var x = -rowWidths[r] / 2
             row.map { i -> Placed(wanted.words[i], x, -totalHeight / 2 + rowTops[r] - ascent * rowScales[r], widths[i], scales[i]).also { x += widths[i] + space } }
         }
-        return Layout(size, placed, rowWidths.max(), totalHeight, ascent, descent).also { layout = it; key = wanted }
+        return Layout(size, placed, rowWidths.max(), totalHeight, ascent, descent, over)
     }
 
     companion object {
