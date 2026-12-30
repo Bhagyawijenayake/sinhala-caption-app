@@ -1,6 +1,8 @@
 package app.sinhalacaptions.ui
 
+import android.graphics.Paint
 import android.graphics.RectF
+import android.graphics.Typeface
 import android.view.TextureView
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -37,11 +39,16 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -58,12 +65,25 @@ import app.sinhalacaptions.core.Word
 import app.sinhalacaptions.core.Words
 import kotlin.math.abs
 
-/** Where TikTok puts its own buttons and text on a full-screen video, as shares of the screen. Approximate. */
+/**
+ * Where TikTok puts its own buttons and text on a full-screen video. Measured on the For You screen of the Android app in
+ * December 2026 (a 1080 pixel wide phone). TikTok keeps its buttons at a fixed distance from the bottom of the video,
+ * so everything is counted from there, in units of 1/[WIDE] of the width of the video. Other phones differ a little.
+ */
 object TikTok {
-    val rail = RectF(0.85f, 0.42f, 1f, 0.88f)
-    val info = RectF(0f, 0.80f, 0.80f, 0.94f)
-    val top = RectF(0f, 0f, 1f, 0.075f)
-    fun covers(c: RectF) = listOf(rail, info, top).any { RectF.intersects(it, c) }
+    const val WIDE = 1162f
+
+    /** The places in a video of this size that TikTok covers, in pixels of the video. */
+    fun zones(width: Float, height: Float): List<RectF> {
+        val u = width / WIDE
+        return listOf(
+            RectF(width - 190 * u, height - 1030 * u, width, height),
+            RectF(0f, height - 230 * u, width - 190 * u, height),
+            RectF(0f, 0f, width, 235 * u),
+        )
+    }
+
+    fun covers(c: RectF, width: Int, height: Int) = zones(width.toFloat(), height.toFloat()).any { RectF.intersects(it, c) }
     fun fits(width: Int, height: Int) = height > width * 1.5f
 }
 
@@ -108,7 +128,6 @@ fun VideoStage(studio: Studio, playing: Boolean, time: State<Long>, modifier: Mo
                         }
                     },
             ) {
-                if (guide) tikTokGuide()
                 if (dragging && style.across == 0.5f) drawLine(Flame, Offset(size.width / 2, 0f), Offset(size.width / 2, size.height), 2.dp.toPx())
                 val now = if (sample) clock.value % (sampleWords.last().endMs + 500) else time.value
                 val current = Words.at(cues, now)
@@ -130,9 +149,11 @@ fun VideoStage(studio: Studio, playing: Boolean, time: State<Long>, modifier: Mo
                         Size(where.width() / info.width * size.width, where.height() / info.height * size.height),
                         CornerRadius(8.dp.toPx()), Stroke(1.5.dp.toPx()),
                     )
-                    val hit = guide && TikTok.covers(RectF(where.left / info.width, where.top / info.height, where.right / info.width, where.bottom / info.height))
+                    val hit = guide && TikTok.covers(where, info.width, info.height)
                     if (hit != covered) covered = hit
                 } else if (covered && !guide) covered = false
+                // On top of the caption, as in TikTok, so it is easy to see what will be hidden.
+                if (guide) tikTokGuide(warn = dragging || covered)
             }
             AnimatedVisibility(!playing && !dragging, Modifier.align(Alignment.Center), enter = fadeIn(), exit = fadeOut()) {
                 Box(Modifier.size(52.dp).background(Night.copy(alpha = 0.55f), CircleShape), Alignment.Center) {
@@ -143,7 +164,7 @@ fun VideoStage(studio: Studio, playing: Boolean, time: State<Long>, modifier: Mo
                 Text(if (sample) "Sample words" else "Drag the words to move them", Modifier.padding(10.dp).background(if (sample) Night.copy(alpha = 0.6f) else Sun, RoundedCornerShape(10.dp)).padding(10.dp, 6.dp),
                     if (sample) Cream else OnFlame, style = MaterialTheme.typography.labelMedium)
             }
-            AnimatedVisibility(guide && covered, Modifier.align(Alignment.TopCenter), enter = fadeIn(), exit = fadeOut()) {
+            AnimatedVisibility(guide && covered, Modifier.align(Alignment.TopCenter).padding(top = fit * info.width * 0.18f), enter = fadeIn(), exit = fadeOut()) {
                 Text("TikTok may cover this", Modifier.padding(8.dp).background(Sun, RoundedCornerShape(8.dp)).padding(8.dp, 5.dp),
                     OnFlame, style = MaterialTheme.typography.labelSmall)
             }
@@ -152,25 +173,71 @@ fun VideoStage(studio: Studio, playing: Boolean, time: State<Long>, modifier: Mo
 }
 
 /** A drawing of TikTok's own controls. It is only a guide on this screen and is never part of the exported video. */
-private fun DrawScope.tikTokGuide() {
-    val ink = Color.White.copy(alpha = 0.75f)
-    val zone = Color(0xFFFF4D5E).copy(alpha = 0.22f)
-    for (r in listOf(TikTok.rail, TikTok.info, TikTok.top))
-        drawRect(zone, Offset(r.left * size.width, r.top * size.height), Size(r.width() * size.width, r.height() * size.height))
-    val x = size.width * 0.925f
-    val r = size.width * 0.045f
-    val rows = 6
-    for (i in 0 until rows) {
-        val y = size.height * (0.46f + i * 0.076f)
-        if (i == 0 || i == rows - 1) drawCircle(ink, r * 1.15f, Offset(x, y), style = Stroke(r * 0.3f)) else drawCircle(ink, r, Offset(x, y))
-        if (i in 1 until rows - 1) drawLine(ink, Offset(x - r * 0.6f, y + r * 1.6f), Offset(x + r * 0.6f, y + r * 1.6f), r * 0.28f)
+internal fun DrawScope.tikTokGuide(warn: Boolean) {
+    val u = size.width / TikTok.WIDE
+    val ink = Color.White.copy(alpha = 0.94f)
+    fun fromBottom(y: Float) = size.height - y * u
+    // TikTok also darkens the bottom a little, so its white text can be read.
+    drawRect(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.45f)), fromBottom(420f), size.height), Offset(0f, fromBottom(420f)), Size(size.width, 420 * u))
+    if (warn) for (z in TikTok.zones(size.width, size.height)) drawRect(Color(0xFFFF4D5E).copy(alpha = 0.24f), Offset(z.left, z.top), Size(z.width(), z.height()))
+
+    fun icon(path: Path, x: Float, y: Float, unit: Float) = withTransform({ translate(x, y); scale(unit, unit, Offset.Zero); translate(-12f, -12f) }) { drawPath(path, ink) }
+    fun words(text: String, x: Float, y: Float, high: Float, align: Paint.Align = Paint.Align.LEFT, alpha: Float = 0.94f, bold: Boolean = true) {
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.WHITE
+            this.alpha = (255 * alpha).toInt()
+            textSize = high * u
+            textAlign = align
+            typeface = if (bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+            setShadowLayer(4 * u, 0f, 1.5f * u, 0x66000000)
+        }
+        drawIntoCanvas { it.nativeCanvas.drawText(text, x, y - (paint.ascent() + paint.descent()) / 2, paint) }
     }
-    val left = size.width * 0.04f
-    for ((i, w) in listOf(0.26f, 0.66f, 0.5f).withIndex()) {
-        val y = size.height * (0.825f + i * 0.036f)
-        drawLine(ink, Offset(left, y), Offset(left + size.width * w, y), size.height * if (i == 0) 0.013f else 0.009f)
-    }
-    for (w in listOf(0.36f, 0.58f)) drawLine(ink, Offset(size.width * w, size.height * 0.045f), Offset(size.width * (w + 0.13f), size.height * 0.045f), size.height * 0.009f)
+
+    val x = 1035 * u
+    val avatar = Offset(x, fromBottom(964f))
+    drawCircle(Color(0xFF8A8F98), 60 * u, avatar)
+    drawCircle(ink, 22 * u, avatar - Offset(0f, 14 * u))
+    drawArc(ink, 180f, 180f, true, avatar + Offset(-36 * u, 14 * u), Size(72 * u, 60 * u))
+    drawCircle(ink, 60 * u, avatar, style = Stroke(4 * u))
+    val plus = Offset(x, fromBottom(903f))
+    drawCircle(Color(0xFFFE2C55), 31 * u, plus)
+    drawLine(Color.White, plus - Offset(13 * u, 0f), plus + Offset(13 * u, 0f), 5 * u)
+    drawLine(Color.White, plus - Offset(0f, 13 * u), plus + Offset(0f, 13 * u), 5 * u)
+    icon(TikTokIcons.heart, x, fromBottom(787f), 4.1f * u)
+    icon(TikTokIcons.comment, x, fromBottom(620f), 4.1f * u)
+    for (dot in -1..1) drawCircle(Color(0xFF55585E), 6.5f * u, Offset(x + dot * 21 * u, fromBottom(624f)))
+    icon(TikTokIcons.bookmark, x, fromBottom(451f), 4.3f * u)
+    icon(TikTokIcons.share, x, fromBottom(282f), 4.1f * u)
+    for ((y, count) in listOf(721f to "11.7K", 553f to "550", 384f to "815", 216f to "841")) words(count, x, fromBottom(y), 34f, Paint.Align.CENTER)
+    val disc = Offset(x, fromBottom(91f))
+    drawCircle(Color(0xFF17181B), 57 * u, disc)
+    drawCircle(Color(0xFF3A3D43), 44 * u, disc, style = Stroke(5 * u))
+    drawCircle(Color(0xFF8A8F98), 27 * u, disc)
+
+    words("Your name", 76 * u, fromBottom(176f), 46f)
+    words("Your TikTok caption goes here", 76 * u, fromBottom(111f), 43f, bold = false)
+    words("#sinhala #srilanka …more", 76 * u, fromBottom(53f), 43f, bold = false)
+    drawLine(Color.White.copy(alpha = 0.45f), Offset(0f, fromBottom(3f)), Offset(size.width, fromBottom(3f)), 6 * u)
+
+    val tabs = 172 * u
+    words("Community", 438 * u, tabs, 44f, Paint.Align.CENTER, alpha = 0.7f, bold = false)
+    words("Following", 665 * u, tabs, 44f, Paint.Align.CENTER, alpha = 0.7f, bold = false)
+    words("For You", 865 * u, tabs, 46f, Paint.Align.CENTER)
+    drawLine(ink, Offset(833 * u, 227 * u), Offset(897 * u, 227 * u), 7 * u, StrokeCap.Round)
+    drawRoundRect(ink, Offset(90 * u, 146 * u), Size(62 * u, 52 * u), CornerRadius(9 * u), Stroke(6 * u))
+    words("LIVE", 121 * u, tabs, 25f, Paint.Align.CENTER)
+    drawCircle(ink, 26 * u, Offset(1038 * u, 169 * u), style = Stroke(6 * u))
+    drawLine(ink, Offset(1057 * u, 188 * u), Offset(1071 * u, 202 * u), 6 * u, StrokeCap.Round)
+}
+
+/** Simple icons for the guide, drawn on a square of 24 by 24. */
+private object TikTokIcons {
+    private fun path(d: String) = PathParser().parsePathString(d).toPath()
+    val heart = path("M12,21.35l-1.45,-1.32C5.4,15.36 2,12.28 2,8.5 2,5.42 4.42,3 7.5,3c1.74,0 3.41,0.81 4.5,2.09C13.09,3.81 14.76,3 16.5,3 19.58,3 22,5.42 22,8.5c0,3.78 -3.4,6.86 -8.55,11.54L12,21.35z")
+    val comment = path("M12,3C6.5,3 2.2,6.6 2.2,11.1c0,4.3 4,7.8 9.2,8v2.9c4.6,-1.6 10.4,-5.6 10.4,-10.9C21.8,6.6 17.5,3 12,3z")
+    val bookmark = path("M17,3H7c-1.1,0 -2,0.9 -2,2v16l7,-4.6 7,4.6V5c0,-1.1 -0.9,-2 -2,-2z")
+    val share = path("M14,9V4.2l8,7.8 -8,7.8V15c-5.2,0 -9,1.6 -11.6,5.2C3.4,15 6.6,10 14,9z")
 }
 
 private val sampleWords = Words.split("අද අපි ලස්සන video එකක් බලමු").mapIndexed { i, w -> Word(w, i * 420L, i * 420L + 420, 0) }

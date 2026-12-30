@@ -5,6 +5,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.RectF
 import android.graphics.Shader
 import android.net.Uri
 import android.os.SystemClock
@@ -17,7 +18,13 @@ import app.sinhalacaptions.core.Motion
 import app.sinhalacaptions.core.Style
 import app.sinhalacaptions.core.Word
 import app.sinhalacaptions.core.Words
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
 import app.sinhalacaptions.ui.Tab
+import app.sinhalacaptions.ui.TikTok
+import app.sinhalacaptions.ui.tikTokGuide
 import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
 import androidx.test.runner.lifecycle.Stage
 import org.junit.Assert.*
@@ -120,31 +127,56 @@ class PhoneTest {
     /** Long words, big text and captions dragged to a side must never be cut off, in any look and at any moment. */
     @Test fun longWordsStayInsideTheVideo() {
         val w = 180; val h = 320; val edge = 120
-        val b = Bitmap.createBitmap(w + 2 * edge, h, Bitmap.Config.ARGB_8888)
-        val pixels = IntArray(b.width * h)
+        val b = Bitmap.createBitmap(w + 2 * edge, h + 2 * edge, Bitmap.Config.ARGB_8888)
+        val pixels = IntArray(b.width * b.height)
         val problems = mutableListOf<String>()
         val texts = listOf("විශ්වවිද්‍යාලයේදී ප්‍රජාතන්ත්‍රවාදීකරණයෙන් congratulations", "අද internationalization එක")
-        for (look in Style.PRESETS) {
+        // For a quick check of some looks: am instrument -e looks "Rocket,Pebble"
+        val only = InstrumentationRegistry.getArguments().getString("looks")?.split(",")
+        for (look in Style.PRESETS.filter { only == null || it.preset in only }) {
             var worst = 0; var why = ""
-            for (size in listOf(look.size, 0.16f)) for (across in listOf(0.5f, 0.05f)) for (strong in listOf(false, true)) for (text in texts) {
+            for (size in listOf(look.size, 0.16f)) for ((across, down) in listOf(0.5f to 0.5f, 0.05f to 0.02f, 0.95f to 0.98f)) for (strong in listOf(false, true)) for (text in texts) {
                 val painter = CaptionPainter(fonts)
-                val style = look.copy(size = size, across = across, position = 0.5f)
+                val style = look.copy(size = size, across = across, position = down)
                 val words = cue(text).words.map { it.copy(strong = strong) }
                 for (one in Words.group(words, look.wordsPerCue)) for (at in listOf(20L, 80, 160, 300, 480, 540, 700, 1080, 1300)) {
                     if (one.startMs + at >= one.endMs) continue
                     b.eraseColor(0)
-                    painter.draw(Canvas(b).apply { translate(edge.toFloat(), 0f) }, one, one.startMs + at, style, w, h)
-                    b.getPixels(pixels, 0, b.width, 0, 0, b.width, h)
+                    painter.draw(Canvas(b).apply { translate(edge.toFloat(), edge.toFloat()) }, one, one.startMs + at, style, w, h)
                     // Soft light and shadow may fade out over the side, solid letters may not.
                     var out = 0
-                    for (y in 0 until h step 2) for (x in 0 until b.width) if ((x < edge || x >= edge + w) && Color.alpha(pixels[y * b.width + x]) > 150) out = maxOf(out, if (x < edge) edge - x else x - edge - w + 1)
-                    if (out > worst) { worst = out; why = "size $size across $across strong $strong at $at '${one.text}'" }
+                    fun look(left: Int, top: Int, wide: Int, high: Int, far: (Int, Int) -> Int) {
+                        b.getPixels(pixels, 0, wide, left, top, wide, high)
+                        for (y in 0 until high step 2) for (x in 0 until wide step 2) if (pixels[y * wide + x] ushr 24 > 150) out = maxOf(out, far(x, y))
+                    }
+                    look(0, 0, edge, b.height) { x, _ -> edge - x }
+                    look(edge + w, 0, edge, b.height) { x, _ -> x + 1 }
+                    look(edge, 0, w, edge) { _, y -> edge - y }
+                    look(edge, edge + h, w, edge) { _, y -> y + 1 }
+                    if (out > worst) { worst = out; why = "size $size across $across down $down strong $strong at $at '${one.text}'" }
                 }
             }
+            println("OUTSIDE ${look.preset}: $worst px $why")
             if (worst > 0) problems += "${look.preset}: $worst px, $why"
         }
-        problems.forEach { println("OUTSIDE $it") }
         assertTrue("${problems.size} looks go outside: ${problems.joinToString()}", problems.isEmpty())
+    }
+
+    /** The guide on a 9:16 and on a taller video. The numbers were measured on a real TikTok screen. */
+    @Test fun drawsTheTikTokGuide() {
+        for ((name, h) in listOf("tiktok" to 2066, "tiktok-tall" to 2340)) {
+            val w = if (h == 2066) 1162 else 1080
+            val b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply { eraseColor(0xFF5A6B66.toInt()) }
+            val c = Canvas(b)
+            CaptionPainter(fonts).draw(c, cue("අද අපි ලස්සන"), 900, Style.USUAL.copy(position = 0.45f), w, h)
+            CanvasDrawScope().draw(Density(1f), LayoutDirection.Ltr, androidx.compose.ui.graphics.Canvas(c), Size(w.toFloat(), h.toFloat())) { tikTokGuide(warn = h != 2066) }
+            save(b, name)
+        }
+        fun covers(x: Float, y: Float) = TikTok.covers(RectF(x - 5, y - 5, x + 5, y + 5), 1162, 2066)
+        for (y in listOf(1102f, 1279f, 1446f, 1615f, 1784f, 1975f)) assertTrue("button at $y", covers(1035f, y))
+        assertTrue("name", covers(200f, 1890f))
+        assertTrue("tabs", covers(865f, 172f))
+        for ((x, y) in listOf(581f to 1033f, 581f to 1700f, 1035f to 900f)) assertFalse("free at $x, $y", covers(x, y))
     }
 
     /** The English line below captions with different heights, near the bottom, and with a long sentence. */
@@ -171,8 +203,8 @@ class PhoneTest {
             Canvas(b).apply { translate(0f, i * 260f); clipRect(0, 0, 1080, 260); painter.draw(this, cue("යාලුකම් පැත්තකින් තියන්න"), t, style.copy(size = 0.33f), 1080, 260) }
         }
         fun light(row: Int) = IntArray(1080 * 260).also { b.getPixels(it, 0, 1080, 0, row * 260, 1080, 260) }.sumOf { Color.green(it).toLong() }
-        assertTrue("it goes dark between flashes", light(1) < light(0) && light(1) < light(2))
-        assertTrue("the glow breathes", light(4) < light(5))
+        for (i in 1..5) assertTrue("the light never goes down again, row $i", light(i) >= light(i - 1))
+        assertEquals("then it stays the same", light(4), light(5))
         save(b, "neon")
     }
 

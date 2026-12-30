@@ -13,7 +13,7 @@ enum class Decor { NONE, STARS, FLOWER, RAYS }
 
 /**
  * How a caption comes onto the screen. WORDS pops in each word as it is spoken, and TYPE writes it letter by letter.
- * FLICKER starts like a neon sign, SLAM lands from close up, BLUR comes into focus and SLIDE comes in from the side.
+ * FLICKER is a neon light that comes on, SLAM lands from close up, BLUR comes into focus and SLIDE comes in from the side.
  * SWEEP, HEAT, DROP and ZOOM bring in each word as it is spoken, in the highlight colour, which then cools to the text colour.
  */
 enum class Motion { NONE, FADE, POP, RISE, BOUNCE, TYPE, FLICKER, WORDS, SLAM, BLUR, SLIDE, SWEEP, HEAT, DROP, ZOOM;

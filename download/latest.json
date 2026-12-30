@@ -1,7 +1,7 @@
 {
-  "versionCode": 8,
-  "versionName": "0.6.1",
-  "notes": "Long words now fit inside the video by themselves, in every look, also while they move.",
-  "apk": "sinhala-captions.apk?v=8",
-  "sha256": "0ed92aa3172c0c25c9695c7dff03198176ff2403d028b1d7c3019c54b70d7ea4"
+  "versionCode": 9,
+  "versionName": "0.6.2",
+  "notes": "The TikTok layout now matches the real TikTok screen. Neon captions stay lit and no longer blink. Big and long words stay inside the video, also at the edges.",
+  "apk": "sinhala-captions.apk?v=9",
+  "sha256": "7d0aa56568804e1a74d4a150b60d0c881295c9608fc48db43d3082f5d4b62a46"
 }
