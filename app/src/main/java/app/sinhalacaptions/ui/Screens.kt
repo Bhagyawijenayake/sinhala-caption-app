@@ -374,8 +374,8 @@ private fun SettingsSheet(studio: Studio, onClose: () -> Unit) {
     var models by remember { mutableStateOf(false) }
     var words by remember { mutableStateOf(false) }
     if (words) return CorrectionsSheet(studio, onClose)
-    ModalBottomSheet(onClose, containerColor = Clay) {
-        Column(Modifier.padding(horizontal = 20.dp).padding(bottom = 28.dp)) {
+    ModalBottomSheet(onClose, sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = Clay) {
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 28.dp)) {
             Text("Settings", Modifier.padding(bottom = 14.dp), Cream, style = MaterialTheme.typography.headlineSmall)
             SettingRow(Icons.Filled.Lock, Flame, "Gemini keys", when (val n = studio.keys.size) { 0 -> "Not added yet"; 1 -> "Working. You can add backup keys"; else -> "1 in use, ${n - 1} as backup" }) { onClose(); studio.openKeys() }
             SettingRow(Icons.Filled.Star, Sun, "Gemini model", Studio.MODELS[studio.model].second) { models = !models }

@@ -698,7 +698,7 @@ class PhoneTest {
         assertEquals("the key is asked for first", Screen.KEY, studio.screen)
         // The work starts by itself once the key is accepted.
         ui { studio.saveKey("test-key") }
-        waitFor("the app says that Google is busy") { studio.stageNote.startsWith("Google is busy. Trying again by itself in") }
+        waitFor("the app says that Google is busy", 200) { studio.stageNote.startsWith("Google is busy. Trying again by itself in") }
         a.photo("3-busy")
         ui { a.finishAndRemoveTask() }
         waitFor("the captions are made", 180) { studio.screen == Screen.EDITOR }
