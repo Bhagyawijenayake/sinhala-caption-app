@@ -143,6 +143,9 @@ class Studio(app: Application) {
     /** True until the person has moved a caption once. */
     var dragTip by mutableStateOf(!prefs.getBoolean("dragged", false))
         private set
+    /** What the person wanted to do, while they are asked whether the sound and text may go to Google. */
+    var consent by mutableStateOf<(() -> Unit)?>(null)
+        private set
     /** Goes on with what the person wanted to do, once there is a key. */
     private var afterKey: (() -> Unit)? = null
     var model by mutableIntStateOf(prefs.getInt("model", 0).coerceIn(MODELS.indices))
@@ -475,6 +478,15 @@ class Studio(app: Application) {
         keys = next.take(MAX_KEYS)
         prefs.edit().putString("keys", keys.joinToString("\n")).remove("key").apply()
     }
+
+    /** Nothing is sent to Google before the person has agreed once. */
+    fun agree() {
+        prefs.edit().putBoolean("agreed", true).apply()
+        val next = consent
+        consent = null
+        next?.invoke()
+    }
+    fun disagree() { consent = null }
 
     fun openKeys() { screen = Screen.KEY }
 
@@ -884,7 +896,12 @@ class Studio(app: Application) {
     private fun work(task: String, parts: List<Stage>, steps: suspend (Project) -> Unit) {
         val p = project ?: return
         if (job?.isActive == true) return
-        if (keys.isEmpty() && (Stage.CHECK in parts || Stage.EXTRAS in parts || Stage.ENGLISH in parts)) {
+        val asksGoogle = Stage.CHECK in parts || Stage.EXTRAS in parts || Stage.ENGLISH in parts
+        if (asksGoogle && !prefs.getBoolean("agreed", false)) {
+            consent = { work(task, parts, steps) }
+            return
+        }
+        if (keys.isEmpty() && asksGoogle) {
             afterKey = { work(task, parts, steps) }
             screen = Screen.KEY
             return
@@ -993,6 +1010,7 @@ class Studio(app: Application) {
      * Problems are only mentioned when the person [asked]. Otherwise it is tried again the next time.
      */
     fun lookForUpdate(asked: Boolean) {
+        if (!BuildConfig.SELF_UPDATE) return
         val recently = lookedAt != 0L && SystemClock.elapsedRealtime() - lookedAt < UPDATE_PAUSE_MS
         if (!asked && (recently || looking)) return
         looking = true

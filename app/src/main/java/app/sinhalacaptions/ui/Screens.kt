@@ -66,6 +66,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
@@ -369,11 +370,12 @@ private fun ProjectCard(studio: Studio, p: Project, modifier: Modifier, picked: 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SettingsSheet(studio: Studio, onClose: () -> Unit) {
+    val web = LocalUriHandler.current
     var models by remember { mutableStateOf(false) }
     var words by remember { mutableStateOf(false) }
     if (words) return CorrectionsSheet(studio, onClose)
-    ModalBottomSheet(onClose, containerColor = Clay) {
-        Column(Modifier.padding(horizontal = 20.dp).padding(bottom = 28.dp)) {
+    ModalBottomSheet(onClose, sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = Clay) {
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 28.dp)) {
             Text("Settings", Modifier.padding(bottom = 14.dp), Cream, style = MaterialTheme.typography.headlineSmall)
             SettingRow(Icons.Filled.Lock, Flame, "Gemini keys", when (val n = studio.keys.size) { 0 -> "Not added yet"; 1 -> "Working. You can add backup keys"; else -> "1 in use, ${n - 1} as backup" }) { onClose(); studio.openKeys() }
             SettingRow(Icons.Filled.Star, Sun, "Gemini model", Studio.MODELS[studio.model].second) { models = !models }
@@ -385,7 +387,9 @@ private fun SettingsSheet(studio: Studio, onClose: () -> Unit) {
             }
             SettingRow(Icons.Filled.Edit, Color(0xFFB98CFF), "My corrections", when (val n = studio.corrections.size) { 0 -> "Words you fix are remembered here"; 1 -> "1 word remembered"; else -> "$n words remembered" }) { words = true }
             SettingRow(Icons.Filled.PlayArrow, Color(0xFF6FC3FF), "Sample video", "Try the styles without using your own video") { onClose(); studio.openSample() }
-            SettingRow(Icons.Filled.Refresh, Color(0xFF3DF58C), "Updates", "Version ${BuildConfig.VERSION_NAME}. Tap to look for a new one") { onClose(); studio.lookForUpdate(asked = true) }
+            SettingRow(Icons.Filled.Info, Color(0xFFFF9EC4), "Privacy policy", "What stays on your phone and what goes to Google") { web.openUri(BuildConfig.PRIVACY_URL) }
+            if (BuildConfig.SELF_UPDATE) SettingRow(Icons.Filled.Refresh, Color(0xFF3DF58C), "Updates", "Version ${BuildConfig.VERSION_NAME}. Tap to look for a new one") { onClose(); studio.lookForUpdate(asked = true) }
+            else Text("Version ${BuildConfig.VERSION_NAME}", Modifier.padding(top = 10.dp), Sand, style = MaterialTheme.typography.bodySmall)
         }
     }
 }

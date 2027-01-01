@@ -3,4 +3,5 @@ build/
 local.properties
 *.jks
 keystore.properties
+upload.properties
 .kotlin/

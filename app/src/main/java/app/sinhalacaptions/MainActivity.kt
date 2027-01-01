@@ -22,6 +22,9 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -39,6 +42,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.unit.dp
 import app.sinhalacaptions.ui.AkuruTheme
 import app.sinhalacaptions.ui.EditorScreen
@@ -94,7 +98,24 @@ class MainActivity : ComponentActivity() {
             }
             SnackbarHost(snack, Modifier.align(Alignment.BottomCenter).padding(bottom = 76.dp))
         }
-        UpdateDialog(studio)
+        if (BuildConfig.SELF_UPDATE) UpdateDialog(studio)
+        ConsentDialog(studio)
+    }
+
+    /** Google Play asks for this question before personal content leaves the phone. */
+    @Composable
+    private fun ConsentDialog(studio: Studio) {
+        if (studio.consent == null) return
+        val web = LocalUriHandler.current
+        AlertDialog(studio::disagree, title = { Text("Send the sound to Google?") },
+            text = { Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text("To write your captions, Akuru sends the sound of your video, the caption text, and the names and words you add or correct to Google's AI, Gemini. The picture stays on your phone.")
+                Text("With a free key, Google may use this to improve its products, and people who work for Google may read or hear it. Don't use videos with private talk.", Modifier.padding(top = 12.dp))
+                Text("You must be 18 or older to use a Gemini key.", Modifier.padding(top = 12.dp))
+                TextButton({ web.openUri(BuildConfig.PRIVACY_URL) }, contentPadding = PaddingValues(0.dp)) { Text("Read the privacy policy") }
+            } },
+            confirmButton = { TextButton(studio::agree) { Text("Agree") } },
+            dismissButton = { TextButton(studio::disagree) { Text("Not now") } })
     }
 
     @Composable

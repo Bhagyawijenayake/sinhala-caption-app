@@ -6,9 +6,12 @@ plugins {
     kotlin("plugin.compose")
 }
 
-val signing = Properties().apply {
-    rootProject.file("keystore.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) }
+fun keyFile(name: String) = Properties().apply {
+    rootProject.file(name).takeIf { it.exists() }?.inputStream()?.use { load(it) }
 }
+val signing = keyFile("keystore.properties")
+/** Google Play signs the app itself. This key only proves that an upload comes from us. */
+val uploading = keyFile("upload.properties")
 
 android {
     namespace = "app.sinhalacaptions"
@@ -20,6 +23,8 @@ android {
         versionCode = 13
         versionName = "0.6.6"
         buildConfigField("String", "UPDATE_URL", "\"${property("updateUrl")}\"")
+        buildConfigField("boolean", "SELF_UPDATE", "true")
+        buildConfigField("String", "PRIVACY_URL", "\"${property("privacyUrl")}\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     // Packs the face finder small, which halves the download.
@@ -32,6 +37,12 @@ android {
         keyAlias = signing.getProperty("alias")
         keyPassword = signing.getProperty("password")
     }
+    if (uploading.isNotEmpty()) signingConfigs.create("upload") {
+        storeFile = rootProject.file(uploading.getProperty("file"))
+        storePassword = uploading.getProperty("password")
+        keyAlias = uploading.getProperty("alias")
+        keyPassword = uploading.getProperty("password")
+    }
     buildTypes.getByName("release") {
         // Leaves unused library code out, which halves the download. Names stay readable in error reports.
         isMinifyEnabled = true
@@ -39,6 +50,14 @@ android {
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
         proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         signingConfig = signingConfigs.findByName("release")
+    }
+    // For Google Play, which does not allow an app to update itself. src/play takes the permission for that away.
+    buildTypes.create("play") {
+        initWith(buildTypes.getByName("release"))
+        buildConfigField("boolean", "SELF_UPDATE", "false")
+        buildConfigField("String", "UPDATE_URL", "\"\"")
+        signingConfig = signingConfigs.findByName("upload")
+        matchingFallbacks += "release"
     }
 }
 
