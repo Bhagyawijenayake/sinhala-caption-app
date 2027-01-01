@@ -6,10 +6,12 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.util.Log
 import android.os.SystemClock
 import android.provider.OpenableColumns
 import androidx.annotation.OptIn
 import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -22,7 +24,9 @@ import app.sinhalacaptions.core.Aligner
 import app.sinhalacaptions.core.Audio
 import app.sinhalacaptions.core.Caption
 import app.sinhalacaptions.core.CaptionException
+import app.sinhalacaptions.core.Box
 import app.sinhalacaptions.core.Cue
+import app.sinhalacaptions.core.Faces
 import app.sinhalacaptions.core.Correction
 import app.sinhalacaptions.core.Corrections
 import app.sinhalacaptions.core.English
@@ -102,7 +106,16 @@ class Studio(app: Application) {
     /** Goes up when a project picture has been made, so the list shows it. */
     var pictures by mutableIntStateOf(0)
         private set
-    val cues by derivedStateOf { project?.let { Words.group(it.words, it.style.wordsPerCue, if (it.style.english) it.english else emptyList()) }.orEmpty() }
+    /** The captions as they are shown. They keep the place that was found for them until the next one is ready. */
+    val cues by derivedStateOf { plain.let { all -> if (places.size == all.size) all.mapIndexed { i, c -> places[i]?.let { c.copy(place = it) } ?: c } else all } }
+    private val plain by derivedStateOf { project?.let { Words.group(it.words, it.style.wordsPerCue, if (it.style.english) it.english else emptyList()) }.orEmpty() }
+
+    private var places by mutableStateOf(emptyList<Float?>())
+    private var placing: Job? = null
+    /** How much of the video has been searched for faces, or null when it is not being searched. */
+    var faceSearch by mutableStateOf<Float?>(null)
+        private set
+    private var searching: Job? = null
 
     var stage by mutableStateOf(Stage.SOUND)
         private set
@@ -160,8 +173,63 @@ class Studio(app: Application) {
         player.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) = followSounds(isPlaying)
         })
+        // Finds new places whenever something changes that matters for them.
+        scope.launch {
+            snapshotFlow { project?.takeIf { it.avoidFaces && it.faces != null && info != null }?.let { Triple(plain, it.style, it.faces to it.ignored) } }
+                .collect { placeAgain() }
+        }
         comeBack()
     }
+
+    // ---- Faces ----
+
+    private fun placeAgain() {
+        placing?.cancel()
+        val p = project
+        val size = info
+        val kept = p?.faces?.filter { it.person !in p.ignored }
+        if (p == null || size == null || !p.avoidFaces || kept.isNullOrEmpty()) { places = emptyList(); return }
+        val all = plain
+        placing = scope.launch {
+            val found = withContext(Dispatchers.Default) {
+                val painter = CaptionPainter(fonts)
+                Faces.places(all, kept, FaceFinder.EVERY_MS, p.style.position) { cue, position ->
+                    ensureActive()
+                    painter.measure(cue, p.style, size.width, size.height, position).let { Box(it.left / size.width, it.top / size.height, it.right / size.width, it.bottom / size.height) }
+                }
+            }
+            places = found
+        }
+    }
+
+    /** Keeps captions off faces. The first time, it looks for the faces in the video. */
+    fun avoidFaces(on: Boolean) {
+        searching?.cancel()
+        faceSearch = null
+        change { it.copy(avoidFaces = on) }
+        val p = project ?: return
+        if (!on || p.faces != null) return
+        faceSearch = 0f
+        searching = scope.launch {
+            val found = try {
+                FaceFinder(context).find(Uri.parse(p.video), p.durationMs) { part -> scope.launch { if (faceSearch != null && project?.id == p.id) faceSearch = part } }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("Akuru", "Looking for faces failed", e)
+                null
+            }
+            if (project?.id != p.id) return@launch
+            faceSearch = null
+            if (found.isNullOrEmpty()) {
+                notice = if (found == null) "The faces in this video could not be found." else "No face was found in this video."
+                change { it.copy(avoidFaces = false) }
+            } else change { it.copy(faces = found, ignored = emptySet()) }
+        }
+    }
+
+    /** Chooses whether captions may cover this face. */
+    fun toggleFace(person: Int) = change { it.copy(ignored = if (person in it.ignored) it.ignored - person else it.ignored + person) }
 
     // ---- Sounds ----
 
@@ -563,6 +631,8 @@ class Studio(app: Application) {
         // A video without captions holds nothing worth keeping.
         if (p != null && p.words.isEmpty()) delete(setOf(p.id)) else saveNow()
         prefs.edit().remove("open").apply()
+        searching?.cancel()
+        faceSearch = null
         project = null
         info = null
         sound = null
@@ -852,7 +922,12 @@ class Studio(app: Application) {
             onDone = { uri, result -> endExport(Export.Done(uri, result)); tell("Your video is ready.") },
             onError = { endExport(Export.Failed(it)); tell("The video could not be made.") })
         exporter = e
-        e.start(Uri.parse(p.video), source, cues, p.style, shortSide, p.heard, bank)
+        scope.launch {
+            // After a fresh start the places away from faces may not be known yet.
+            placeAgain()
+            placing?.join()
+            if (exporter === e) e.start(Uri.parse(p.video), source, cues, p.style, shortSide, p.heard, bank)
+        }
     }
 
     private fun endExport(result: Export?) {

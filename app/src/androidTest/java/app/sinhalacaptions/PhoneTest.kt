@@ -215,6 +215,26 @@ class PhoneTest {
         assertTrue("${problems.size}: $problems", problems.isEmpty())
     }
 
+    /** Captions that moved away from a face are saved where the preview shows them, one high and one low. */
+    @Test fun exportFollowsThePlaces() {
+        val info = VideoInfo.read(context, clip)
+        val cues = Words.group(Words.fromLines(listOf(Caption(0, 900, "internationalization"), Caption(900, 1800, "internationalization."))), 1).mapIndexed { i, c -> c.copy(place = if (i == 0) 0.1f else 0.9f) }
+        val done = CountDownLatch(1)
+        var saved: Uri? = null
+        tools.runOnMainSync { VideoExporter(context, fonts, {}, { u, _ -> saved = u; done.countDown() }, { done.countDown() }).start(clip, info, cues, Style.USUAL, null, bank = SoundBank(context)) }
+        assertTrue("export finished in time", done.await(9, TimeUnit.MINUTES))
+        fun yellowRows(of: Uri, ms: Long) = android.media.MediaMetadataRetriever().run { setDataSource(context, of); getFrameAtTime(ms * 1000, android.media.MediaMetadataRetriever.OPTION_CLOSEST)!!.also { release() } }.let { f ->
+            val line = IntArray(1080)
+            IntArray(1920) { y -> f.getPixels(line, 0, 1080, 0, y, 1080, 1); line.count { Color.red(it) > 200 && Color.green(it) in 150..240 && Color.blue(it) < 120 } }
+        }
+        for ((ms, place) in listOf(600L to 0.1f, 1500L to 0.9f)) {
+            val rows = yellowRows(saved!!, ms).zip(yellowRows(clip, ms)) { a, b -> maxOf(0, a - b) }
+            val near = rows.withIndex().filter { (y, _) -> kotlin.math.abs(y / 1920f - place) < 0.06f }.sumOf { it.value }
+            assertTrue("at $ms ms: $near of ${rows.sum()} near $place", near > 3000 && near > rows.sum() * 0.8f)
+        }
+        context.contentResolver.delete(saved!!, null, null)
+    }
+
     /** The saved video has the caption in the same free place as the preview. */
     @Test fun exportStaysClearOfTikTok() {
         val info = VideoInfo.read(context, clip)
@@ -432,6 +452,42 @@ class PhoneTest {
         ui { studio.closeKeys() }
         assertEquals(Screen.SETUP, studio.screen)
         reset(studio)
+    }
+
+    /** A face is low in the picture for two seconds and high for two seconds. The captions go where it is not. */
+    @Test fun keepsCaptionsOffFaces() {
+        val a = open()
+        val studio = a.studio
+        reset(studio)
+        // The portrait is a NASA photo in the public domain.
+        val f = File(context.cacheDir, "face.mp4")
+        tools.context.assets.open("face.mp4").use { i -> f.outputStream().use { i.copyTo(it) } }
+        ui {
+            studio.openWith(Uri.fromFile(f), listOf(Caption(0, 1000, "අද උදේ ඉඳන්"), Caption(1000, 1900, "වෙච්ච video මං"), Caption(2200, 3000, "ලස්සන video එකක්"), Caption(3000, 3900, "අපි බලමු දැන්")), "Face")
+            studio.restyle { it.copy(position = 0.72f) }
+            studio.avoidFaces(true); studio.tab = Tab.TEXT
+        }
+        waitFor("the faces are found", 300) { studio.faceSearch == null }
+        assertNull(studio.notice, studio.notice)
+        val faces = studio.project!!.faces!!
+        println("FACES ${faces.map { "${it.person}@${it.atMs} ${it.box}" }}")
+        assertTrue("low, then high", faces.first().box.top > 0.5f && faces.last().box.bottom < 0.5f)
+        fun covered(i: Int): Boolean {
+            val cue = studio.cues[i]
+            val info = studio.info!!
+            val r = CaptionPainter(fonts).measure(cue, studio.project!!.style, info.width, info.height, cue.place ?: 0.72f)
+            return faces.filter { it.atMs in cue.startMs..cue.endMs }.any { val b = it.box; r.intersects(b.left * info.width, b.top * info.height, b.right * info.width, b.bottom * info.height) }
+        }
+        waitFor("the captions moved") { studio.cues.first().place != null && studio.cues.indices.none(::covered) }
+        println("PLACES ${studio.cues.map { it.place }}")
+        a.photo("6-face-low")
+        ui { studio.player.seekTo(3200) }
+        a.photo("6-face-high")
+        // A face that is left out may be covered again.
+        ui { faces.map { it.person }.toSet().forEach(studio::toggleFace) }
+        waitFor("the captions went back") { studio.cues.all { it.place == null } }
+        a.photo("6-face-ignored")
+        ui { studio.avoidFaces(false); studio.leave() }
     }
 
     /** Opens the editor, then goes away and starts again as if Android had closed the app. */

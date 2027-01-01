@@ -45,6 +45,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -62,13 +63,22 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import app.sinhalacaptions.CaptionPainter
 import app.sinhalacaptions.Fonts
+import app.sinhalacaptions.FaceFinder
 import app.sinhalacaptions.Studio
 import app.sinhalacaptions.TikTok
 import app.sinhalacaptions.core.Cue
+import app.sinhalacaptions.core.Faces
 import app.sinhalacaptions.core.Style
 import app.sinhalacaptions.core.Word
 import app.sinhalacaptions.core.Words
 import kotlin.math.abs
+import kotlin.math.hypot
+
+/** The faces at this moment, each with its number. They are shown where the switch for them is, so elsewhere a tap just plays. */
+private fun facesAt(studio: Studio, now: Long): List<Pair<Int, app.sinhalacaptions.core.Box>> {
+    val p = studio.project?.takeIf { it.avoidFaces && studio.tab == Tab.TEXT } ?: return emptyList()
+    return p.faces.orEmpty().filter { abs(it.atMs - now) <= FaceFinder.EVERY_MS }.groupBy { it.person }.map { (person, all) -> person to Faces.whole(all.minBy { abs(it.atMs - now) }.box) }
+}
 
 /** The playing video with its captions on top. Tap to play, drag to move the caption. */
 @Composable
@@ -93,7 +103,12 @@ fun VideoStage(studio: Studio, playing: Boolean, time: State<Long>, modifier: Mo
             Canvas(
                 Modifier.fillMaxSize()
                     .semantics { contentDescription = "Video. Tap to play or pause. Drag to move the caption." }
-                    .pointerInput(Unit) { detectTapGestures { studio.togglePlay() } }
+                    .pointerInput(Unit) { detectTapGestures { at ->
+                        // While the video is paused, a tap on a face chooses it.
+                        val play = hypot(at.x - size.width / 2f, at.y - size.height / 2f) < 30.dp.toPx()
+                        val face = if (isPlaying || play) null else facesAt(studio, time.value).firstOrNull { (_, b) -> at.x / size.width in b.left..b.right && at.y / size.height in b.top..b.bottom }
+                        if (face != null) studio.toggleFace(face.first) else studio.togglePlay()
+                    } }
                     .pointerInput(Unit) {
                         var across = 0f
                         var down = 0f
@@ -112,10 +127,19 @@ fun VideoStage(studio: Studio, playing: Boolean, time: State<Long>, modifier: Mo
                     },
             ) {
                 if (dragging && style.across == 0.5f) drawLine(Flame, Offset(size.width / 2, 0f), Offset(size.width / 2, size.height), 2.dp.toPx())
+                if (!isPlaying && !dragging) for ((person, b) in facesAt(studio, time.value)) {
+                    val on = person !in studio.project?.ignored.orEmpty()
+                    drawRoundRect(
+                        if (on) Sun else Color.White.copy(alpha = 0.7f), Offset(b.left * size.width, b.top * size.height), Size(b.width * size.width, b.height * size.height), CornerRadius(12.dp.toPx()),
+                        Stroke(if (on) 3.dp.toPx() else 1.5.dp.toPx(), pathEffect = if (on) null else PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 5.dp.toPx()))),
+                    )
+                }
                 val now = if (sample) clock.value % (sampleWords.last().endMs + 500) else time.value
                 val current = Words.at(cues, now)
                 // While paused between captions, show the next one so there is always something to style and move.
-                val cue = current ?: if (sample || !isPlaying || dragging) cues.firstOrNull { it.startMs >= now } ?: cues.lastOrNull() else null
+                val cue = (current ?: if (sample || !isPlaying || dragging) cues.firstOrNull { it.startMs >= now } ?: cues.lastOrNull() else null)
+                    // While it is dragged, a caption follows the finger, also over a face.
+                    ?.let { if (dragging && it.place != null) it.copy(place = null) else it }
                 if (cue != null) {
                     val at = if (current != null && (sample || isPlaying)) now else maxOf(now, cue.startMs + 400).coerceAtMost(maxOf(cue.endMs - 1, cue.startMs))
                     var where = RectF()

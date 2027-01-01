@@ -56,21 +56,28 @@ class CaptionPainter(private val fonts: Fonts) {
     private var second: Second? = null
 
     /** Draws in a space of [width] by [height] pixels, the size of the video. Returns where the caption is. */
-    fun draw(canvas: Canvas, cue: Cue, timeMs: Long, style: Style, width: Int, height: Int): RectF {
+    fun draw(canvas: Canvas, cue: Cue, timeMs: Long, style: Style, width: Int, height: Int): RectF =
+        cue.place.let { drawAt(canvas, cue, timeMs, if (it == null) style else style.copy(position = it), width, height) }
+
+    /** Where a caption would be at a place, without drawing it. Includes the room for an emoji. */
+    fun measure(cue: Cue, style: Style, width: Int, height: Int, position: Float): RectF =
+        drawAt(null, cue, cue.startMs, style.copy(position = position), width, height)
+
+    private fun drawAt(canvas: Canvas?, cue: Cue, timeMs: Long, style: Style, width: Int, height: Int): RectF {
         val unit = min(width, height)
         if (!style.clear || !TikTok.fits(width, height)) return draw(canvas, cue, timeMs, style, width, height, unit)
         // The caption is drawn as if the free part were the whole video, so nothing of it can leave that part.
         val free = TikTok.free(width.toFloat(), height.toFloat(), style.across, style.position)
         val inside = style.copy(across = 0.5f, position = ((style.position * height - free.top) / free.height()).coerceIn(0f, 1f))
-        canvas.save()
-        canvas.translate(free.left, free.top)
+        canvas?.save()
+        canvas?.translate(free.left, free.top)
         val bounds = draw(canvas, cue, timeMs, inside, free.width().toInt(), free.height().toInt(), unit)
-        canvas.restore()
+        canvas?.restore()
         return bounds.apply { offset(free.left, free.top) }
     }
 
     /** [unit] is the shorter side of the video, which the size of the text is counted from. */
-    private fun draw(canvas: Canvas, cue: Cue, timeMs: Long, style: Style, width: Int, height: Int, unit: Int): RectF {
+    private fun draw(onto: Canvas?, cue: Cue, timeMs: Long, style: Style, width: Int, height: Int, unit: Int): RectF {
         val l = layoutFor(cue, style, width, height, unit)
         val pad = l.size * if (style.boxColor != 0) 0.42f else 0.16f
         val halfW = l.width / 2 + pad
@@ -94,12 +101,20 @@ class CaptionPainter(private val fonts: Fonts) {
             val away = max(halfH, usual / 2 + pad * 0.7f) + l.size * 0.12f
             val under = cy + away + english.height <= height
             val top = if (under) cy + away else max(0f, cy - away - english.height)
-            english(canvas, english, style, cx.coerceIn(min(english.width / 2, width / 2f), max(width - english.width / 2, width / 2f)), top)
+            if (onto != null) english(onto, english, style, cx.coerceIn(min(english.width / 2, width / 2f), max(width - english.width / 2, width / 2f)), top)
             if (under) { below = away + english.height; bounds.bottom = top + english.height } else { above = away + english.height; bounds.top = top }
             bounds.left = min(bounds.left, cx - english.width / 2)
             bounds.right = max(bounds.right, cx + english.width / 2)
         }
 
+        if (onto == null) {
+            if (style.emojis && cue.words.any { it.emoji.isNotEmpty() }) {
+                val tall = l.size * EMOJI_SIZE * 1.15f
+                if (cy - above - tall > 0) bounds.top = min(bounds.top, cy - above - tall) else bounds.bottom = max(bounds.bottom, cy + below + tall)
+            }
+            return bounds
+        }
+        val canvas: Canvas = onto
         val enter = ((timeMs - cue.startMs) / ENTER_MS.toFloat()).coerceIn(0f, 1f)
         val eased = 1 - (1 - enter).pow(3)
         var alpha = 1f

@@ -337,4 +337,37 @@ class CoreTest {
             "check" to Gemini.requestBody(Prompts.check(listOf(Caption(0, 1, "අද")), Topic("a", listOf("b"))), wav, Prompts.checkSchema),
         ).forEach { (n, j) -> Files.writeString(dir.resolve("$n.json"), j.toString()) }
     }
+
+    @Test fun captionsMoveAwayFromFacesAndStayStill() {
+        fun cue(i: Int) = Cue(i, listOf(Word("a", i * 1000L, i * 1000L + 1000, 0)), i * 1000L + 1000)
+        val cues = (0 until 9).map(::cue)
+        val room = { _: Cue, y: Float -> Box(0.1f, y - 0.05f, 0.9f, y + 0.05f) }
+        fun face(y: Float) = Box(0.3f, y - 0.1f, 0.7f, y + 0.1f)
+        // The face is where the captions are, except in the middle three seconds.
+        val looks = (0 until 30).map { it * 300L }.map { it to listOf(face(if (it in 3000..5999) 0.2f else 0.72f)) }
+        val faces = Faces.follow(looks)
+        val places = Faces.places(cues, faces, 300, 0.72f, room)
+        places.forEachIndexed { i, y ->
+            val at = room(cues[i], y ?: 0.72f)
+            Faces.during(faces, cues[i].startMs, cues[i].endMs, 300).forEach { assertEquals(0f, Faces.whole(it.box).under(at), 0.01f, "caption $i at $y") }
+        }
+        assertTrue(places.toSet().size <= 3, "it does not wander: $places")
+        // Without a face in the way nothing moves.
+        assertTrue(Faces.places(cues, Faces.follow(looks.map { it.first to listOf(face(0.3f)) }), 300, 0.72f, room).all { it == null })
+        assertTrue(Faces.places(cues, emptyList(), 300, 0.72f, room).all { it == null })
+        // When a face fills the picture, a place is still found.
+        assertEquals(9, Faces.places(cues, Faces.follow(looks.map { it.first to listOf(Box(0f, 0f, 1f, 1f)) }), 300, 0.72f, room).size)
+    }
+
+    @Test fun facesAreFollowed() {
+        val left = { x: Float -> Box(x, 0.3f, x + 0.2f, 0.5f) }
+        val faces = Faces.follow(listOf(0L to listOf(left(0.1f), left(0.6f)), 300L to listOf(left(0.62f), left(0.13f)), 600L to listOf(left(0.15f)), 5000L to listOf(left(0.15f))))
+        assertEquals(listOf(0, 1), faces.filter { it.atMs == 0L }.map { it.person })
+        assertEquals(mapOf(0 to 0.13f, 1 to 0.62f), faces.filter { it.atMs == 300L }.associate { it.person to it.box.left })
+        assertEquals(0, faces.first { it.atMs == 600L }.person)
+        assertEquals(2, faces.last().person, "after a long time it may be someone else")
+        val text = Faces.toJson(faces).toString()
+        assertEquals(text, Faces.toJson(Faces.fromJson(org.json.JSONArray(text))).toString())
+        assertEquals(0.13f, Faces.fromJson(org.json.JSONArray(text))[3].box.left, 0.001f)
+    }
 }

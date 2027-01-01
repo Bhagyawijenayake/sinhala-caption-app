@@ -63,6 +63,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -263,6 +264,12 @@ private fun TextTab(studio: Studio, style: Style) {
     val pickFont = rememberLauncherForActivityResult(OpenDocument()) { it?.let(studio::addFont) }
     fun set(edit: (Style) -> Style) = studio.restyle(edit)
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = 6.dp, bottom = 28.dp)) {
+        Group("Place") {
+            Choices(listOf(0.18f, 0.5f, 0.72f), style.position, { mapOf(0.18f to "Top", 0.5f to "Middle")[it] ?: "Bottom" }) { y -> set { it.copy(position = y, across = 0.5f) } }
+            Text("You can also drag the caption on the video.", Modifier.padding(20.dp, 10.dp, 20.dp, 0.dp), Sand, style = MaterialTheme.typography.bodySmall)
+            if (studio.info?.let { TikTok.fits(it.width, it.height) } == true) SwitchLine("Keep clear of TikTok's buttons", style.clear, studio::keepClear)
+            FaceLine(studio)
+        }
         Group("Words at a time") {
             Choices((0..6).toList(), style.wordsPerCue, { if (it == Words.AUTO) "Auto" else "$it" }) { n -> set { it.copy(wordsPerCue = n) } }
         }
@@ -319,10 +326,28 @@ private fun TextTab(studio: Studio, style: Style) {
         Group("Box behind the text") {
             Choices(listOf(0, 0xCC141414.toInt(), -1, 0xFFFF6B35.toInt()), style.boxColor, { mapOf(0 to "None", -1 to "White", 0xFFFF6B35.toInt() to "Orange")[it] ?: "Dark" }) { c -> set { it.copy(boxColor = c) } }
         }
-        Group("Place") {
-            Choices(listOf(0.18f, 0.5f, 0.72f), style.position, { mapOf(0.18f to "Top", 0.5f to "Middle")[it] ?: "Bottom" }) { y -> set { it.copy(position = y, across = 0.5f) } }
-            Text("You can also drag the caption on the video.", Modifier.padding(20.dp, 10.dp, 20.dp, 0.dp), Sand, style = MaterialTheme.typography.bodySmall)
-            if (studio.info?.let { TikTok.fits(it.width, it.height) } == true) SwitchLine("Keep clear of TikTok's buttons", style.clear, studio::keepClear)
+    }
+}
+
+@Composable
+private fun FaceLine(studio: Studio) {
+    val p = studio.project ?: return
+    SwitchLine("Keep captions off faces", p.avoidFaces, studio::avoidFaces)
+    // Google asks apps to tell people about this.
+    AnimatedVisibility(!p.avoidFaces) {
+        Text("Your phone finds the faces itself. Google gets some technical data about this, but never your video.", Modifier.padding(horizontal = 20.dp), Sand, style = MaterialTheme.typography.bodySmall)
+    }
+    val search = studio.faceSearch
+    val people = p.faces.orEmpty().map { it.person }.toSet()
+    AnimatedVisibility(p.avoidFaces && (search != null || people.isNotEmpty())) {
+        Column(Modifier.padding(horizontal = 20.dp).padding(bottom = 6.dp)) {
+            if (search != null) {
+                Text("Looking for faces… ${(search * 100).toInt()}%", color = Sand, style = MaterialTheme.typography.bodySmall)
+                LinearProgressIndicator({ search }, Modifier.fillMaxWidth().padding(top = 8.dp), color = Flame, trackColor = ClayHigh)
+            } else Text(
+                "Captions move away from the faces in a yellow frame. Pause the video and tap a face to choose it or leave it out.",
+                color = Sand, style = MaterialTheme.typography.bodySmall,
+            )
         }
     }
 }

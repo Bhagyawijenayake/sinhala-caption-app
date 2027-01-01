@@ -8,8 +8,9 @@ data class Word(
     val strong: Boolean = false, val emoji: String = "",
 )
 
-/** The words shown together on screen. [first] is the position of its first word in the whole video. [english] is shown below it. */
-data class Cue(val first: Int, val words: List<Word>, val endMs: Long, val english: String = "") {
+/** The words shown together on screen. [first] is the position of its first word in the whole video. [english] is shown below it.
+ * [place] is how far down it sits when it had to move away from a face. */
+data class Cue(val first: Int, val words: List<Word>, val endMs: Long, val english: String = "", val place: Float? = null) {
     val startMs get() = words.first().startMs
     val text get() = words.joinToString(" ") { it.text }
 

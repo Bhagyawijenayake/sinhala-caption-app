@@ -22,6 +22,12 @@ data class Project(
     /** True once important words, emojis and sounds have been suggested for these words. */
     val decorated: Boolean = false,
     val english: List<English> = emptyList(),
+    /** Whether captions move away from faces. */
+    val avoidFaces: Boolean = false,
+    /** The faces in the video, or null when nobody has looked for them yet. */
+    val faces: List<Face>? = null,
+    /** People whose faces may be covered. */
+    val ignored: Set<Int> = emptySet(),
 ) {
     val heard get() = sounds.filter { !it.auto || autoSounds }
 
@@ -33,6 +39,8 @@ data class Project(
         }))
         .put("sounds", JSONArray(sounds.map { it.toJson() })).put("autoSounds", autoSounds).put("decorated", decorated)
         .put("english", JSONArray(english.map { JSONArray().put(it.from).put(it.to).put(it.text) }))
+        .put("avoidFaces", avoidFaces).put("ignored", JSONArray(ignored.toList()))
+        .also { j -> faces?.let { j.put("faces", Faces.toJson(it)) } }
         .toString()
 
     companion object {
@@ -48,6 +56,8 @@ data class Project(
                 Style.fromJson(j.getJSONObject("style")),
                 j.optJSONArray("sounds")?.objects().orEmpty().map(Sound::fromJson), j.optBoolean("autoSounds"), j.optBoolean("decorated"),
                 j.optJSONArray("english")?.let { a -> (0 until a.length()).map { a.getJSONArray(it) } }.orEmpty().map { English(it.getInt(0), it.getInt(1), it.getString(2)) },
+                j.optBoolean("avoidFaces"), j.optJSONArray("faces")?.let(Faces::fromJson),
+                j.optJSONArray("ignored")?.let { a -> (0 until a.length()).map(a::getInt).toSet() }.orEmpty(),
             )
         }
     }
