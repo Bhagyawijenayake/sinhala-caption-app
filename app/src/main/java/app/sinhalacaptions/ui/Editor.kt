@@ -111,6 +111,7 @@ import app.sinhalacaptions.Export
 import app.sinhalacaptions.Fonts
 import app.sinhalacaptions.Studio
 import app.sinhalacaptions.TikTok
+import app.sinhalacaptions.core.Box as Part
 import app.sinhalacaptions.core.Cue
 import app.sinhalacaptions.core.Decor
 import app.sinhalacaptions.core.Highlight
@@ -268,6 +269,7 @@ private fun TextTab(studio: Studio, style: Style) {
             Choices(listOf(0.18f, 0.5f, 0.72f), style.position, { mapOf(0.18f to "Top", 0.5f to "Middle")[it] ?: "Bottom" }) { y -> set { it.copy(position = y, across = 0.5f) } }
             Text("You can also drag the caption on the video.", Modifier.padding(20.dp, 10.dp, 20.dp, 0.dp), Sand, style = MaterialTheme.typography.bodySmall)
             if (studio.info?.let { TikTok.fits(it.width, it.height) } == true) SwitchLine("Keep clear of TikTok's buttons", style.clear, studio::keepClear)
+            ClosedLine(studio)
             FaceLine(studio)
         }
         Group("Words at a time") {
@@ -330,6 +332,16 @@ private fun TextTab(studio: Studio, style: Style) {
 }
 
 @Composable
+private fun ClosedLine(studio: Studio) {
+    val closed = studio.project?.closed
+    // A wide trailer across the top of a tall video is the most common case.
+    SwitchLine("Keep captions off a trailer", closed != null) { on -> studio.close(if (on) Part(0f, 0f, 1f, 0.32f) else null) }
+    AnimatedVisibility(closed != null) {
+        Text("Captions never go into the red part. Pause the video, then drag the red part or its edges to fit your trailer.", Modifier.padding(20.dp, 0.dp, 20.dp, 6.dp), Sand, style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+@Composable
 private fun FaceLine(studio: Studio) {
     val p = studio.project ?: return
     SwitchLine("Keep captions off faces", p.avoidFaces, studio::avoidFaces)
@@ -344,10 +356,13 @@ private fun FaceLine(studio: Studio) {
             if (search != null) {
                 Text("Looking for faces… ${(search * 100).toInt()}%", color = Sand, style = MaterialTheme.typography.bodySmall)
                 LinearProgressIndicator({ search }, Modifier.fillMaxWidth().padding(top = 8.dp), color = Flame, trackColor = ClayHigh)
-            } else Text(
-                "Captions move away from the faces in a yellow frame. Pause the video and tap a face to choose it or leave it out.",
-                color = Sand, style = MaterialTheme.typography.bodySmall,
-            )
+            } else {
+                Text("Captions keep off the faces in a yellow frame. Pause the video and tap a face to choose it or leave it out.", color = Sand, style = MaterialTheme.typography.bodySmall)
+                Row(Modifier.padding(top = 10.dp), Arrangement.spacedBy(8.dp)) {
+                    Choice("Stay in one place", !p.follow) { studio.followFaces(false) }
+                    Choice("Move with the face", p.follow) { studio.followFaces(true) }
+                }
+            }
         }
     }
 }

@@ -1,7 +1,7 @@
 {
-  "versionCode": 11,
-  "versionName": "0.6.4",
-  "notes": "Captions can keep off faces. In the Text tab, turn on Keep captions off faces. Pause and tap a face to choose it or leave it out.",
-  "apk": "sinhala-captions.apk?v=11",
-  "sha256": "fb1f8ed8cb01c8629cee579abf795dec14f5e0776a4b16bd7a4a26dc550de10d"
+  "versionCode": 12,
+  "versionName": "0.6.5",
+  "notes": "Captions stay in one place instead of jumping around. New: Text > Keep captions off a trailer. Mark the trailer once and captions never go there.",
+  "apk": "sinhala-captions.apk?v=12",
+  "sha256": "ee7c9eb359e269620905a161d6611a42d383eea4fe33b4d24111c2ce95ea8914"
 }

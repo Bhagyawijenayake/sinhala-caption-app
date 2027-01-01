@@ -175,7 +175,7 @@ class Studio(app: Application) {
         })
         // Finds new places whenever something changes that matters for them.
         scope.launch {
-            snapshotFlow { project?.takeIf { it.avoidFaces && it.faces != null && info != null }?.let { Triple(plain, it.style, it.faces to it.ignored) } }
+            snapshotFlow { project?.takeIf { info != null && (it.avoidFaces && it.faces != null || it.closed != null) }?.let { listOf(plain, it.style, it.avoidFaces, it.faces, it.ignored, it.follow, it.closed) } }
                 .collect { placeAgain() }
         }
         comeBack()
@@ -187,13 +187,13 @@ class Studio(app: Application) {
         placing?.cancel()
         val p = project
         val size = info
-        val kept = p?.faces?.filter { it.person !in p.ignored }
-        if (p == null || size == null || !p.avoidFaces || kept.isNullOrEmpty()) { places = emptyList(); return }
+        val kept = p?.faces?.filter { p.avoidFaces && it.person !in p.ignored }.orEmpty()
+        if (p == null || size == null || kept.isEmpty() && p.closed == null) { places = emptyList(); return }
         val all = plain
         placing = scope.launch {
             val found = withContext(Dispatchers.Default) {
                 val painter = CaptionPainter(fonts)
-                Faces.places(all, kept, FaceFinder.EVERY_MS, p.style.position) { cue, position ->
+                Faces.places(all, kept, FaceFinder.EVERY_MS, p.style.position, p.follow, p.closed) { cue, position ->
                     ensureActive()
                     painter.measure(cue, p.style, size.width, size.height, position).let { Box(it.left / size.width, it.top / size.height, it.right / size.width, it.bottom / size.height) }
                 }
@@ -226,6 +226,15 @@ class Studio(app: Application) {
                 change { it.copy(avoidFaces = false) }
             } else change { it.copy(faces = found, ignored = emptySet()) }
         }
+    }
+
+    /** Lets captions move during the video, or keeps them all in one place. */
+    fun followFaces(on: Boolean) = change { it.copy(follow = on) }
+
+    /** Closes a part of the picture for captions, or opens it again. New videos start with the same part. */
+    fun close(part: Box?) {
+        change { it.copy(closed = part) }
+        prefs.edit().putString("closed", part?.toJson()?.toString()).apply()
     }
 
     /** Chooses whether captions may cover this face. */
@@ -585,7 +594,9 @@ class Studio(app: Application) {
             runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
             val style = (myStyles.firstOrNull() ?: projects.firstOrNull { it.id != SAMPLE }?.style ?: Style.USUAL).copy(clear = prefs.getBoolean("clear", true))
             recentCorrections = emptySet()
-            project = Project(UUID.randomUUID().toString(), nameOf(uri), uri.toString(), System.currentTimeMillis(), read.durationMs, style = style)
+            project = Project(UUID.randomUUID().toString(), nameOf(uri), uri.toString(), System.currentTimeMillis(), read.durationMs, style = style,
+                // People often cut all their videos the same way.
+                closed = prefs.getString("closed", null)?.takeIf { TikTok.fits(read.width, read.height) }?.let { runCatching { Box.fromJson(JSONArray(it)) }.getOrNull() })
             show(read)
             screen = Screen.SETUP
             saveNow()

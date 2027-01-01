@@ -74,10 +74,15 @@ import app.sinhalacaptions.core.Words
 import kotlin.math.abs
 import kotlin.math.hypot
 
+private val Closed = Color(0xFFFF4D5E)
+
+/** The part where captions do not go, while it can be changed. */
+private fun closedPart(studio: Studio) = studio.project?.closed?.takeIf { studio.tab == Tab.TEXT }
+
 /** The faces at this moment, each with its number. They are shown where the switch for them is, so elsewhere a tap just plays. */
 private fun facesAt(studio: Studio, now: Long): List<Pair<Int, app.sinhalacaptions.core.Box>> {
     val p = studio.project?.takeIf { it.avoidFaces && studio.tab == Tab.TEXT } ?: return emptyList()
-    return p.faces.orEmpty().filter { abs(it.atMs - now) <= FaceFinder.EVERY_MS }.groupBy { it.person }.map { (person, all) -> person to Faces.whole(all.minBy { abs(it.atMs - now) }.box) }
+    return p.faces.orEmpty().filter { p.closed?.holds(it.box) != true && abs(it.atMs - now) <= FaceFinder.EVERY_MS }.groupBy { it.person }.map { (person, all) -> person to Faces.whole(all.minBy { abs(it.atMs - now) }.box) }
 }
 
 /** The playing video with its captions on top. Tap to play, drag to move the caption. */
@@ -94,6 +99,8 @@ fun VideoStage(studio: Studio, playing: Boolean, time: State<Long>, modifier: Mo
     val haptic = LocalHapticFeedback.current
     var dragging by remember { mutableStateOf(false) }
     var covered by remember { mutableStateOf(false) }
+    /** The sides of the closed part that the finger holds. */
+    var grip by remember { mutableStateOf<List<Boolean>?>(null) }
     val guide = studio.tikTokGuide && TikTok.fits(info.width, info.height) && studio.cues.isNotEmpty()
 
     BoxWithConstraints(modifier, Alignment.Center) {
@@ -113,10 +120,26 @@ fun VideoStage(studio: Studio, playing: Boolean, time: State<Long>, modifier: Mo
                         var across = 0f
                         var down = 0f
                         detectDragGestures(
-                            onDragStart = { across = style.across; down = style.position; dragging = true },
-                            onDragEnd = { dragging = false; studio.captionDragged() }, onDragCancel = { dragging = false },
+                            orientationLock = null,
+                            onDragStart = { touch, _, _ ->
+                                // Where the finger touched, not where it is once the drag is noticed.
+                                val at = touch.position
+                                val x = at.x / size.width
+                                val y = at.y / size.height
+                                val reachX = 22.dp.toPx() / size.width
+                                val reachY = 22.dp.toPx() / size.height
+                                // Words right next to the closed part can still be dragged.
+                                val words = Words.at(cues, time.value)?.let { painter.measure(it, style, size.width, size.height, it.place ?: style.position) }
+                                grip = if (isPlaying) null else closedPart(studio)?.takeIf { part ->
+                                    val inside = x in part.left..part.right && y in part.top..part.bottom
+                                    inside || words?.contains(at.x, at.y) != true && x in part.left - reachX..part.right + reachX && y in part.top - reachY..part.bottom + reachY
+                                }?.grip(x, y, reachX, reachY)
+                                if (grip == null) { across = style.across; down = style.position; dragging = true }
+                            },
+                            onDragEnd = { if (dragging) studio.captionDragged(); dragging = false; grip = null }, onDragCancel = { dragging = false; grip = null },
                         ) { change, move ->
                             change.consume()
+                            grip?.let { held -> studio.project?.closed?.let { studio.close(it.pull(held, move.x / size.width, move.y / size.height)) }; return@detectDragGestures }
                             across = (across + move.x / size.width).coerceIn(0f, 1f)
                             down = (down + move.y / size.height).coerceIn(0f, 1f)
                             // Holds on to the middle, so centred captions are easy to get.
@@ -127,6 +150,18 @@ fun VideoStage(studio: Studio, playing: Boolean, time: State<Long>, modifier: Mo
                     },
             ) {
                 if (dragging && style.across == 0.5f) drawLine(Flame, Offset(size.width / 2, 0f), Offset(size.width / 2, size.height), 2.dp.toPx())
+                if (!isPlaying && !dragging) closedPart(studio)?.let { b ->
+                    val corner = Offset(b.left * size.width, b.top * size.height)
+                    val area = Size(b.width * size.width, b.height * size.height)
+                    drawRect(Closed.copy(alpha = if (grip == null) 0.22f else 0.34f), corner, area)
+                    drawRect(Closed, corner, area, style = Stroke(2.dp.toPx()))
+                    // A grip on every side that can be pulled.
+                    for ((x, y) in listOf(0.5f to 0f, 0.5f to 1f, 0f to 0.5f, 1f to 0.5f)) {
+                        val middle = Offset((corner.x + area.width * x).coerceIn(5.dp.toPx(), size.width - 5.dp.toPx()), (corner.y + area.height * y).coerceIn(5.dp.toPx(), size.height - 5.dp.toPx()))
+                        drawCircle(Color.White, 6.dp.toPx(), middle)
+                        drawCircle(Closed, 6.dp.toPx(), middle, style = Stroke(2.dp.toPx()))
+                    }
+                }
                 if (!isPlaying && !dragging) for ((person, b) in facesAt(studio, time.value)) {
                     val on = person !in studio.project?.ignored.orEmpty()
                     drawRoundRect(

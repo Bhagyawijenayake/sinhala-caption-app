@@ -28,6 +28,10 @@ data class Project(
     val faces: List<Face>? = null,
     /** People whose faces may be covered. */
     val ignored: Set<Int> = emptySet(),
+    /** Whether captions may change their place during the video to get away from a face. */
+    val follow: Boolean = false,
+    /** A part of the picture where captions never go, such as a trailer at the top. */
+    val closed: Box? = null,
 ) {
     val heard get() = sounds.filter { !it.auto || autoSounds }
 
@@ -40,7 +44,8 @@ data class Project(
         .put("sounds", JSONArray(sounds.map { it.toJson() })).put("autoSounds", autoSounds).put("decorated", decorated)
         .put("english", JSONArray(english.map { JSONArray().put(it.from).put(it.to).put(it.text) }))
         .put("avoidFaces", avoidFaces).put("ignored", JSONArray(ignored.toList()))
-        .also { j -> faces?.let { j.put("faces", Faces.toJson(it)) } }
+        .put("follow", follow)
+        .also { j -> faces?.let { j.put("faces", Faces.toJson(it)) }; closed?.let { j.put("closed", it.toJson()) } }
         .toString()
 
     companion object {
@@ -58,6 +63,7 @@ data class Project(
                 j.optJSONArray("english")?.let { a -> (0 until a.length()).map { a.getJSONArray(it) } }.orEmpty().map { English(it.getInt(0), it.getInt(1), it.getString(2)) },
                 j.optBoolean("avoidFaces"), j.optJSONArray("faces")?.let(Faces::fromJson),
                 j.optJSONArray("ignored")?.let { a -> (0 until a.length()).map(a::getInt).toSet() }.orEmpty(),
+                j.optBoolean("follow"), j.optJSONArray("closed")?.let(Box::fromJson),
             )
         }
     }

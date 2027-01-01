@@ -5,7 +5,8 @@ An Android app that puts Sinhala captions on your videos, using your own free Ge
 - 43 ready-made looks, 12 of them with big movement, for vlogs, news, sad songs, sport and more, with 17 Sinhala fonts. You can save your own looks and add your own font files.
 - Show 1 to 6 words at a time, and change colours, size, outline and animation.
 - Drag the caption anywhere on the video. A TikTok overlay shows what TikTok's buttons would cover, and one tap fits all captions around them.
-- Keep captions off faces: the phone finds the faces in the video, and you choose which ones stay free. The pictures never leave the phone.
+- Keep captions off faces: the phone finds the faces in the video, and you choose which ones stay free. Captions stay in one place, or move with the face. The pictures never leave the phone.
+- Mark a part of the video, like a trailer at the top, where captions never go.
 - Try everything with a sample video before adding a key.
 - Words appear when they are said. The phone finds each word in the sound itself.
 - Important words stand out by themselves, and emojis can be switched on. Tap a word to change it.

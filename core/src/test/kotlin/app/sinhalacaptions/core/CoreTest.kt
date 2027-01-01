@@ -346,17 +346,17 @@ class CoreTest {
         // The face is where the captions are, except in the middle three seconds.
         val looks = (0 until 30).map { it * 300L }.map { it to listOf(face(if (it in 3000..5999) 0.2f else 0.72f)) }
         val faces = Faces.follow(looks)
-        val places = Faces.places(cues, faces, 300, 0.72f, room)
+        val places = Faces.places(cues, faces, 300, 0.72f, follow = true, room = room)
         places.forEachIndexed { i, y ->
             val at = room(cues[i], y ?: 0.72f)
             Faces.during(faces, cues[i].startMs, cues[i].endMs, 300).forEach { assertEquals(0f, Faces.whole(it.box).under(at), 0.01f, "caption $i at $y") }
         }
         assertTrue(places.toSet().size <= 3, "it does not wander: $places")
         // Without a face in the way nothing moves.
-        assertTrue(Faces.places(cues, Faces.follow(looks.map { it.first to listOf(face(0.3f)) }), 300, 0.72f, room).all { it == null })
-        assertTrue(Faces.places(cues, emptyList(), 300, 0.72f, room).all { it == null })
+        assertTrue(Faces.places(cues, Faces.follow(looks.map { it.first to listOf(face(0.3f)) }), 300, 0.72f, room = room).all { it == null })
+        assertTrue(Faces.places(cues, emptyList(), 300, 0.72f, room = room).all { it == null })
         // When a face fills the picture, a place is still found.
-        assertEquals(9, Faces.places(cues, Faces.follow(looks.map { it.first to listOf(Box(0f, 0f, 1f, 1f)) }), 300, 0.72f, room).size)
+        assertEquals(9, Faces.places(cues, Faces.follow(looks.map { it.first to listOf(Box(0f, 0f, 1f, 1f)) }), 300, 0.72f, room = room).size)
     }
 
     @Test fun facesAreFollowed() {
@@ -369,5 +369,39 @@ class CoreTest {
         val text = Faces.toJson(faces).toString()
         assertEquals(text, Faces.toJson(Faces.fromJson(org.json.JSONArray(text))).toString())
         assertEquals(0.13f, Faces.fromJson(org.json.JSONArray(text))[3].box.left, 0.001f)
+    }
+
+    @Test fun captionsStayInOnePlaceAndOffTheTrailer() {
+        val cues = (0 until 20).map { Cue(it, listOf(Word("a", it * 1000L, it * 1000L + 1000, 0)), it * 1000L + 1000) }
+        val room = { _: Cue, y: Float -> Box(0.1f, y - 0.05f, 0.9f, y + 0.05f) }
+        // A trailer at the top with faces that come and go, and a person below who moves a little.
+        val looks = (0 until 66).map { i -> i * 300L to listOfNotNull(
+            Box(0.4f, 0.62f + i % 5 * 0.01f, 0.65f, 0.8f + i % 5 * 0.01f), if (i / 7 % 2 == 0) Box(0.2f + i % 3 * 0.2f, 0.05f, 0.4f + i % 3 * 0.2f, 0.25f) else null) }
+        val faces = Faces.follow(looks)
+        val trailer = Box(0f, 0f, 1f, 0.32f)
+        fun check(places: List<Float?>, closed: Box?) {
+            assertEquals(1, places.toSet().size, "one place: $places")
+            val at = room(cues[0], places[0] ?: 0.72f)
+            if (closed != null) assertEquals(0f, at.under(closed))
+            faces.filter { closed?.holds(it.box) != true }.forEach { assertEquals(0f, it.box.under(at), 0.01f) }
+        }
+        check(Faces.places(cues, faces, 300, 0.72f, closed = trailer, room = room), trailer)
+        check(Faces.places(cues, faces, 300, 0.72f, room = room), null)
+        // Also when they may move, they do not go onto the trailer, and not without a face in the video either.
+        for (wanted in listOf(0.1f, 0.72f)) for (some in listOf(faces, emptyList())) for (follow in listOf(true, false))
+            Faces.places(cues, some, 300, wanted, follow, trailer, room).forEach { assertEquals(0f, room(cues[0], it ?: wanted).under(trailer)) }
+    }
+
+    @Test fun theClosedPartCanBeChanged() {
+        val part = Box(0f, 0f, 1f, 0.32f)
+        val bottom = part.grip(0.5f, 0.33f, 0.1f, 0.05f)
+        assertEquals(listOf(false, false, false, true), bottom)
+        assertEquals(Box(0f, 0f, 1f, 0.42f), part.pull(bottom, 0.2f, 0.1f))
+        assertEquals(0.1f, part.pull(bottom, 0f, -0.9f).bottom, 0.001f)
+        val small = Box(0.2f, 0.2f, 0.6f, 0.5f)
+        assertTrue(small.grip(0.4f, 0.35f, 0.1f, 0.05f).none { it })
+        assertEquals(1f, small.pull(small.grip(0.4f, 0.35f, 0.1f, 0.05f), 0.9f, 0f).right, 0.001f)
+        val p = Project("1", "n", "v", 1, 2, closed = Box(0f, 0f, 1f, 0.32f), follow = true)
+        assertEquals(p, Project.fromJson(p.toJson()))
     }
 }

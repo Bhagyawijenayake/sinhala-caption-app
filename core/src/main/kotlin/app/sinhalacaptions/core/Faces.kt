@@ -18,6 +18,38 @@ data class Box(val left: Float, val top: Float, val right: Float, val bottom: Fl
         val h = min(bottom, other.bottom) - max(top, other.top)
         return if (w <= 0 || h <= 0) 0f else w * h / max(1e-6f, width * height)
     }
+
+    /** True when the middle of [other] lies in this box. */
+    fun holds(other: Box) = (other.left + other.right) / 2 in left..right && (other.top + other.bottom) / 2 in top..bottom
+
+    /** Which sides a finger at ([x], [y]) takes hold of: left, top, right, bottom. None means the whole box. */
+    fun grip(x: Float, y: Float, reachX: Float, reachY: Float): List<Boolean> {
+        fun one(low: Float, high: Float, at: Float, reach: Float) = (abs(at - low) <= reach && abs(at - low) < abs(at - high)) to (abs(at - high) <= reach && abs(at - high) <= abs(at - low))
+        val (l, r) = one(left, right, x, reachX)
+        val (t, b) = one(top, bottom, y, reachY)
+        return listOf(l, t, r, b)
+    }
+
+    /** Moves the sides in [grip], or the whole box, and keeps it inside the picture. */
+    fun pull(grip: List<Boolean>, dx: Float, dy: Float): Box {
+        if (grip.none { it }) {
+            val x = dx.coerceIn(-left, 1 - right)
+            val y = dy.coerceIn(-top, 1 - bottom)
+            return Box(left + x, top + y, right + x, bottom + y)
+        }
+        return Box(
+            if (grip[0]) (left + dx).coerceIn(0f, right - LEAST) else left, if (grip[1]) (top + dy).coerceIn(0f, bottom - LEAST) else top,
+            if (grip[2]) (right + dx).coerceIn(left + LEAST, 1f) else right, if (grip[3]) (bottom + dy).coerceIn(top + LEAST, 1f) else bottom,
+        )
+    }
+
+    fun toJson() = JSONArray(listOf(left, top, right, bottom).map { (it * 1000).roundToInt() })
+
+    companion object {
+        private const val LEAST = 0.1f
+
+        fun fromJson(j: JSONArray) = (0..3).map { j.getInt(it) / 1000f }.let { Box(it[0], it[1], it[2], it[3]) }
+    }
 }
 
 /** Where a face was at one moment. Faces with the same [person] follow each other in the video. */
@@ -29,6 +61,8 @@ object Faces {
     private const val GONE_MS = 1_500L
     /** How much worse it is to cover a whole face than to move across the whole picture. */
     private const val COVER = 40f
+    /** The same for a part of the picture that the person closed for captions. */
+    private const val CLOSED = 400f
     /** What it costs to jump to another place between two captions, and how much less when there is a pause. */
     private const val JUMP = 0.3f
     private const val JUMP_AFTER_PAUSE = 0.05f
@@ -64,18 +98,28 @@ object Faces {
 
     /**
      * How far down each caption should sit, or null where it can stay at [wanted]. [room] tells which part of the
-     * picture a caption takes up when it is put at a place. A caption moves as little and as rarely as possible.
+     * picture a caption takes up when it is put at a place. No caption goes onto [closed], and faces in there do not count.
+     * With [follow], captions move out of the way of a face, as little and as rarely as possible. Without it, all of them
+     * share the one place that covers faces the least.
      */
-    fun places(cues: List<Cue>, faces: List<Face>, everyMs: Long, wanted: Float, room: (Cue, Float) -> Box): List<Float?> {
-        if (cues.isEmpty() || faces.isEmpty()) return cues.map { null }
+    fun places(cues: List<Cue>, all: List<Face>, everyMs: Long, wanted: Float, follow: Boolean = false, closed: Box? = null, room: (Cue, Float) -> Box): List<Float?> {
+        val faces = if (closed == null) all else all.filter { !closed.holds(it.box) }
+        if (cues.isEmpty() || faces.isEmpty() && closed == null) return cues.map { null }
         val spots = listOf(wanted) + (2..32).map { it * 0.03f }.filter { abs(it - wanted) > 0.01f }
         val costs = cues.map { cue ->
             val seen = during(faces, cue.startMs, cue.endMs, everyMs).map { whole(it.box) }
             FloatArray(spots.size) { s ->
-                val covered = if (seen.isEmpty()) 0f else room(cue, spots[s]).let { r -> seen.maxOf { it.under(r) } }
+                val at = if (seen.isEmpty() && closed == null) null else room(cue, spots[s])
+                val covered = at?.let { r -> seen.maxOfOrNull { it.under(r) } } ?: 0f
+                val inside = if (at == null || closed == null) 0f else at.under(closed)
                 // Any cover at all counts, and covering more counts more.
-                abs(spots[s] - wanted) + if (covered > 0.005f) COVER * (0.1f + covered) else 0f
+                abs(spots[s] - wanted) + (if (covered > 0.005f) COVER * (0.1f + covered) else 0f) + if (inside > 0.005f) CLOSED * (0.1f + inside) else 0f
             }
+        }
+        if (!follow) {
+            // A longer caption counts for more.
+            val best = spots.indices.minBy { s -> cues.indices.sumOf { i -> costs[i][s].toDouble() * (cues[i].endMs - cues[i].startMs).coerceAtLeast(1) } }
+            return cues.map { if (best == 0) null else spots[best] }
         }
         // The cheapest way through all captions, one after the other.
         val from = Array(cues.size) { IntArray(spots.size) }

@@ -478,16 +478,53 @@ class PhoneTest {
             val r = CaptionPainter(fonts).measure(cue, studio.project!!.style, info.width, info.height, cue.place ?: 0.72f)
             return faces.filter { it.atMs in cue.startMs..cue.endMs }.any { val b = it.box; r.intersects(b.left * info.width, b.top * info.height, b.right * info.width, b.bottom * info.height) }
         }
+        ui { studio.followFaces(true) }
         waitFor("the captions moved") { studio.cues.first().place != null && studio.cues.indices.none(::covered) }
         println("PLACES ${studio.cues.map { it.place }}")
         a.photo("6-face-low")
         ui { studio.player.seekTo(3200) }
         a.photo("6-face-high")
+        // With a trailer at the top, all captions share one place below it.
+        ui { studio.followFaces(false); studio.close(app.sinhalacaptions.core.Box(0f, 0f, 1f, 0.32f)); studio.restyle { it.copy(position = 0.1f) } }
+        fun top(i: Int) = studio.info!!.let { CaptionPainter(fonts).measure(studio.cues[i], studio.project!!.style, it.width, it.height, studio.cues[i].place ?: 0.1f).top / it.height }
+        SystemClock.sleep(2000)
+        waitFor("one place below the trailer") { studio.cues.all { it.place != null } && studio.cues.map { it.place }.toSet().size == 1 && studio.cues.indices.all { top(it) >= 0.319f } }
+        println("STEADY ${studio.cues.map { it.place }}")
+        ui { studio.player.pause() }
+        a.photo("6-trailer")
+        ui { studio.close(null); studio.restyle { it.copy(position = 0.72f) } }
         // A face that is left out may be covered again.
         ui { faces.map { it.person }.toSet().forEach(studio::toggleFace) }
         waitFor("the captions went back") { studio.cues.all { it.place == null } }
         a.photo("6-face-ignored")
         ui { studio.avoidFaces(false); studio.leave() }
+    }
+
+    @Test fun theClosedPartCanBeDragged() {
+        val a = open()
+        val studio = a.studio
+        reset(studio)
+        val f = File(context.cacheDir, "face.mp4")
+        tools.context.assets.open("face.mp4").use { i -> f.outputStream().use { i.copyTo(it) } }
+        ui {
+            studio.openWith(Uri.fromFile(f), listOf(Caption(0, 3900, "අද උදේ ඉඳන්")), "Trailer")
+            studio.restyle { it.copy(position = 0.1f) }
+            studio.tab = Tab.TEXT
+            studio.close(app.sinhalacaptions.core.Box(0f, 0f, 1f, 0.32f))
+        }
+        waitFor("the captions left the trailer") { studio.cues.first().place != null }
+        println("LEFT ${studio.cues.first().place}")
+        SystemClock.sleep(4000)
+        a.photo("6-closed")
+        fun swipe(from: Int, to: Int) = android.os.ParcelFileDescriptor.AutoCloseInputStream(tools.uiAutomation.executeShellCommand("input swipe 360 $from 360 $to 1500")).use { println("SWIPE ${String(it.readBytes())}") }
+        // Pulls the lower edge of the red part down.
+        swipe(296, 400)
+        SystemClock.sleep(3000)
+        println("CLOSED ${studio.project!!.closed} position ${studio.project!!.style.position}")
+        a.photo("6-closed-bigger")
+        assertTrue("the red part is bigger", studio.project!!.closed!!.bottom > 0.4f)
+        assertEquals("the caption itself was not dragged", 0.1f, studio.project!!.style.position)
+        ui { studio.close(null); studio.leave() }
     }
 
     /** Opens the editor, then goes away and starts again as if Android had closed the app. */
