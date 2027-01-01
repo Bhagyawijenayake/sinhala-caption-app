@@ -30,7 +30,7 @@ On your phone, [download the APK](https://github.com/Bhagyawijenayake/sinhala-ca
 4. **Add touches:** Gemini picks the important words, emojis and sounds that fit the text. If you switched on the English line, it also translates the captions. If this step fails, the captions are still there.
 5. **Export:** the phone draws the captions on the video at the original size and frame rate, mixes in the sounds, and saves an MP4 to the gallery.
 
-Only the sound, the text of the captions and the words you corrected are sent to Google. The video stays on the phone. On Gemini's free tier, Google may use what you send to improve its products.
+Only the sound, the text of the captions and the words you corrected are sent to Google. The video stays on the phone. On Gemini's free tier, Google may use what you send to improve its products. The app asks before the first time. Everything is in the [privacy policy](PRIVACY.md).
 
 ## Build
 
@@ -45,6 +45,14 @@ You need JDK 17 or newer and the Android SDK (platform 36).
 A release build is signed when `keystore.properties` exists in the project folder, with `file`, `alias` and `password`. The keystore is never committed.
 
 To publish an update, raise `versionCode` and `versionName` in `app/build.gradle.kts`, run `./publish.sh "What is new"`, then commit and push `download/`. Installed apps offer the new version when they are opened.
+
+### Google Play
+
+```
+./gradlew :app:bundlePlay   # app/build/outputs/bundle/play/app-play.aab
+```
+
+The `play` version is the same app without its own updater, because Google Play brings the updates. It is signed with the upload key in `upload.properties`, which is never committed either. Google Play has to sign the app with the key of the direct download, so that people can move from one to the other and keep their projects. Every upload needs a new `versionCode`.
 
 ## Gemini keys and limits
 

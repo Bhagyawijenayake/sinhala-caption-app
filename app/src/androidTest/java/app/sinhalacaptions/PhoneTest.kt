@@ -422,6 +422,8 @@ class PhoneTest {
 
     private fun reset(studio: Studio) = ui {
         studio.stopWork()
+        studio.disagree()
+        prefs().edit().remove("agreed").commit()
         studio.closeExport()
         studio.notice = null
         if (studio.project != null) studio.leave()
@@ -446,7 +448,13 @@ class PhoneTest {
         waitFor("the video opens") { studio.screen == Screen.SETUP }
         assertEquals("new videos start with the saved look", "My look 1", studio.project!!.style.preset)
         a.photo("3-setup")
+        // Nothing goes to Google before the person agrees.
         ui { studio.makeCaptions() }
+        assertNotNull("the person is asked first", studio.consent)
+        a.photo("4-consent")
+        ui { studio.disagree() }
+        assertEquals("not agreeing changes nothing", Screen.SETUP, studio.screen)
+        ui { studio.makeCaptions(); studio.agree() }
         assertEquals(Screen.KEY, studio.screen)
         a.photo("4-key")
         ui { studio.closeKeys() }
@@ -573,7 +581,7 @@ class PhoneTest {
                 if (busy) s.getOutputStream().apply { write("HTTP/1.0 503 X\r\nContent-Length: 2\r\n\r\n{}".toByteArray()); flush(); s.shutdownOutput() }
             }
         }
-        prefs().edit().putString("task", null).commit()
+        prefs().edit().putString("task", null).putBoolean("agreed", true).commit()
         ui { studio.keys = listOf("test"); studio.geminiUrl = "http://127.0.0.1:${server.localPort}"; studio.startNew(clip) }
         waitFor("the video opens") { studio.screen == Screen.SETUP }
 
@@ -686,7 +694,7 @@ class PhoneTest {
         reset(studio)
         ui { studio.geminiUrl = "http://127.0.0.1:${server.localPort}"; studio.startNew(clip) }
         waitFor("the video opens") { studio.screen == Screen.SETUP }
-        ui { studio.restyle { it.copy(english = true) }; studio.makeCaptions() }
+        ui { studio.restyle { it.copy(english = true) }; studio.makeCaptions(); studio.agree() }
         assertEquals("the key is asked for first", Screen.KEY, studio.screen)
         // The work starts by itself once the key is accepted.
         ui { studio.saveKey("test-key") }
