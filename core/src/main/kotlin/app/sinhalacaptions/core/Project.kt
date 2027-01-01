@@ -44,11 +44,14 @@ data class Project(
         .put("sounds", JSONArray(sounds.map { it.toJson() })).put("autoSounds", autoSounds).put("decorated", decorated)
         .put("english", JSONArray(english.map { JSONArray().put(it.from).put(it.to).put(it.text) }))
         .put("avoidFaces", avoidFaces).put("ignored", JSONArray(ignored.toList()))
-        .put("follow", follow)
+        .put("follow", follow).put("made", MADE)
         .also { j -> faces?.let { j.put("faces", Faces.toJson(it)) }; closed?.let { j.put("closed", it.toJson()) } }
         .toString()
 
     companion object {
+        /** Goes up when projects from older versions need a change to get something new. */
+        private const val MADE = 1
+
         fun fromJson(text: String): Project {
             val j = JSONObject(text)
             val words = j.getJSONArray("words")
@@ -61,8 +64,10 @@ data class Project(
                 Style.fromJson(j.getJSONObject("style")),
                 j.optJSONArray("sounds")?.objects().orEmpty().map(Sound::fromJson), j.optBoolean("autoSounds"), j.optBoolean("decorated"),
                 j.optJSONArray("english")?.let { a -> (0 until a.length()).map { a.getJSONArray(it) } }.orEmpty().map { English(it.getInt(0), it.getInt(1), it.getString(2)) },
-                j.optBoolean("avoidFaces"), j.optJSONArray("faces")?.let(Faces::fromJson),
-                j.optJSONArray("ignored")?.let { a -> (0 until a.length()).map(a::getInt).toSet() }.orEmpty(),
+                // Before 0.6.6, keeping off a trailer did not keep captions off the face below it.
+                j.optBoolean("avoidFaces") || j.optInt("made") < 1 && j.has("closed"), j.optJSONArray("faces")?.let(Faces::fromJson),
+                // A tap on the video could leave a face out without a word about it.
+                j.optJSONArray("ignored")?.takeIf { j.optInt("made") >= 1 }?.let { a -> (0 until a.length()).map(a::getInt).toSet() }.orEmpty(),
                 j.optBoolean("follow"), j.optJSONArray("closed")?.let(Box::fromJson),
             )
         }

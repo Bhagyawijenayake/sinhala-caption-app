@@ -9,8 +9,8 @@ data class Word(
 )
 
 /** The words shown together on screen. [first] is the position of its first word in the whole video. [english] is shown below it.
- * [place] is how far down it sits when it had to move away from a face. */
-data class Cue(val first: Int, val words: List<Word>, val endMs: Long, val english: String = "", val place: Float? = null) {
+ * [place] is how far down it sits when it had to move away from a face, and [fit] which of [Fit.ALL] makes it small enough for there. */
+data class Cue(val first: Int, val words: List<Word>, val endMs: Long, val english: String = "", val place: Float? = null, val fit: Int = 0) {
     val startMs get() = words.first().startMs
     val text get() = words.joinToString(" ") { it.text }
 

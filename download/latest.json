@@ -1,7 +1,7 @@
 {
-  "versionCode": 12,
-  "versionName": "0.6.5",
-  "notes": "Captions stay in one place instead of jumping around. New: Text > Keep captions off a trailer. Mark the trailer once and captions never go there.",
-  "apk": "sinhala-captions.apk?v=12",
-  "sha256": "ee7c9eb359e269620905a161d6611a42d383eea4fe33b4d24111c2ce95ea8914"
+  "versionCode": 13,
+  "versionName": "0.6.6",
+  "notes": "Captions now stay under your face and above TikTok's text. Tall captions get smaller to fit. Works in your old projects too.",
+  "apk": "sinhala-captions.apk?v=13",
+  "sha256": "b79e63a4910b603389e19df8d2c105d904e3e388d2a5ad91677493ff14bc06b6"
 }

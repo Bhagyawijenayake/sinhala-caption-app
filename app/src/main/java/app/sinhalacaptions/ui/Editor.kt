@@ -111,7 +111,6 @@ import app.sinhalacaptions.Export
 import app.sinhalacaptions.Fonts
 import app.sinhalacaptions.Studio
 import app.sinhalacaptions.TikTok
-import app.sinhalacaptions.core.Box as Part
 import app.sinhalacaptions.core.Cue
 import app.sinhalacaptions.core.Decor
 import app.sinhalacaptions.core.Highlight
@@ -334,8 +333,7 @@ private fun TextTab(studio: Studio, style: Style) {
 @Composable
 private fun ClosedLine(studio: Studio) {
     val closed = studio.project?.closed
-    // A wide trailer across the top of a tall video is the most common case.
-    SwitchLine("Keep captions off a trailer", closed != null) { on -> studio.close(if (on) Part(0f, 0f, 1f, 0.32f) else null) }
+    SwitchLine("Keep captions off a trailer", closed != null, studio::keepOffTrailer)
     AnimatedVisibility(closed != null) {
         Text("Captions never go into the red part. Pause the video, then drag the red part or its edges to fit your trailer.", Modifier.padding(20.dp, 0.dp, 20.dp, 6.dp), Sand, style = MaterialTheme.typography.bodySmall)
     }
@@ -346,9 +344,7 @@ private fun FaceLine(studio: Studio) {
     val p = studio.project ?: return
     SwitchLine("Keep captions off faces", p.avoidFaces, studio::avoidFaces)
     // Google asks apps to tell people about this.
-    AnimatedVisibility(!p.avoidFaces) {
-        Text("Your phone finds the faces itself. Google gets some technical data about this, but never your video.", Modifier.padding(horizontal = 20.dp), Sand, style = MaterialTheme.typography.bodySmall)
-    }
+    Text("Your phone finds the faces itself. Google gets some technical data about this, but never your video.", Modifier.padding(20.dp, 0.dp, 20.dp, 8.dp), Sand, style = MaterialTheme.typography.bodySmall)
     val search = studio.faceSearch
     val people = p.faces.orEmpty().map { it.person }.toSet()
     AnimatedVisibility(p.avoidFaces && (search != null || people.isNotEmpty())) {
@@ -358,6 +354,7 @@ private fun FaceLine(studio: Studio) {
                 LinearProgressIndicator({ search }, Modifier.fillMaxWidth().padding(top = 8.dp), color = Flame, trackColor = ClayHigh)
             } else {
                 Text("Captions keep off the faces in a yellow frame. Pause the video and tap a face to choose it or leave it out.", color = Sand, style = MaterialTheme.typography.bodySmall)
+                if (people.any { it in p.ignored }) Box(Modifier.padding(top = 10.dp)) { Choice("Some faces are left out. Choose all", false) { studio.keepOffAllFaces() } }
                 Row(Modifier.padding(top = 10.dp), Arrangement.spacedBy(8.dp)) {
                     Choice("Stay in one place", !p.follow) { studio.followFaces(false) }
                     Choice("Move with the face", p.follow) { studio.followFaces(true) }

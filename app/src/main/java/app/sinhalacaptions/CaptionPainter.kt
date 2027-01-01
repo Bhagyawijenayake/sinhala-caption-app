@@ -14,6 +14,7 @@ import android.graphics.Shader
 import android.icu.text.BreakIterator
 import app.sinhalacaptions.core.Cue
 import app.sinhalacaptions.core.Decor
+import app.sinhalacaptions.core.Fit
 import app.sinhalacaptions.core.Highlight
 import app.sinhalacaptions.core.Motion
 import app.sinhalacaptions.core.Style
@@ -57,11 +58,11 @@ class CaptionPainter(private val fonts: Fonts) {
 
     /** Draws in a space of [width] by [height] pixels, the size of the video. Returns where the caption is. */
     fun draw(canvas: Canvas, cue: Cue, timeMs: Long, style: Style, width: Int, height: Int): RectF =
-        cue.place.let { drawAt(canvas, cue, timeMs, if (it == null) style else style.copy(position = it), width, height) }
+        Fit.ALL[cue.fit].of(style).let { s -> drawAt(canvas, cue, timeMs, cue.place?.let { s.copy(position = it) } ?: s, width, height) }
 
     /** Where a caption would be at a place, without drawing it. Includes the room for an emoji. */
     fun measure(cue: Cue, style: Style, width: Int, height: Int, position: Float): RectF =
-        drawAt(null, cue, cue.startMs, style.copy(position = position), width, height)
+        drawAt(null, cue, cue.startMs, Fit.ALL[cue.fit].of(style).copy(position = position), width, height)
 
     private fun drawAt(canvas: Canvas?, cue: Cue, timeMs: Long, style: Style, width: Int, height: Int): RectF {
         val unit = min(width, height)

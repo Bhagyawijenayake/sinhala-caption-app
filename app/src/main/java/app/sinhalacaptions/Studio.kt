@@ -43,6 +43,7 @@ import app.sinhalacaptions.core.Piece
 import app.sinhalacaptions.core.Project
 import app.sinhalacaptions.core.Release
 import app.sinhalacaptions.core.Sound
+import app.sinhalacaptions.core.Spot
 import app.sinhalacaptions.core.Style
 import app.sinhalacaptions.core.Timing
 import app.sinhalacaptions.core.Topic
@@ -107,10 +108,10 @@ class Studio(app: Application) {
     var pictures by mutableIntStateOf(0)
         private set
     /** The captions as they are shown. They keep the place that was found for them until the next one is ready. */
-    val cues by derivedStateOf { plain.let { all -> if (places.size == all.size) all.mapIndexed { i, c -> places[i]?.let { c.copy(place = it) } ?: c } else all } }
+    val cues by derivedStateOf { plain.let { all -> if (places.size == all.size) all.mapIndexed { i, c -> places[i].let { c.copy(place = it.at, fit = it.fit) } } else all } }
     private val plain by derivedStateOf { project?.let { Words.group(it.words, it.style.wordsPerCue, if (it.style.english) it.english else emptyList()) }.orEmpty() }
 
-    private var places by mutableStateOf(emptyList<Float?>())
+    private var places by mutableStateOf(emptyList<Spot>())
     private var placing: Job? = null
     /** How much of the video has been searched for faces, or null when it is not being searched. */
     var faceSearch by mutableStateOf<Float?>(null)
@@ -178,6 +179,11 @@ class Studio(app: Application) {
             snapshotFlow { project?.takeIf { info != null && (it.avoidFaces && it.faces != null || it.closed != null) }?.let { listOf(plain, it.style, it.avoidFaces, it.faces, it.ignored, it.follow, it.closed) } }
                 .collect { placeAgain() }
         }
+        // Looks for faces as soon as a video has its captions, also when the app was closed before the search ended.
+        scope.launch {
+            snapshotFlow { project?.takeIf { it.avoidFaces && it.faces == null && it.checked && it.words.isNotEmpty() && screen == Screen.EDITOR }?.id }
+                .collect { if (it != null && faceSearch == null) findFaces(quiet = true) }
+        }
         comeBack()
     }
 
@@ -193,9 +199,9 @@ class Studio(app: Application) {
         placing = scope.launch {
             val found = withContext(Dispatchers.Default) {
                 val painter = CaptionPainter(fonts)
-                Faces.places(all, kept, FaceFinder.EVERY_MS, p.style.position, p.follow, p.closed) { cue, position ->
+                Faces.places(all, kept, FaceFinder.EVERY_MS, p.style.position, p.follow, p.closed) { cue, position, fit ->
                     ensureActive()
-                    painter.measure(cue, p.style, size.width, size.height, position).let { Box(it.left / size.width, it.top / size.height, it.right / size.width, it.bottom / size.height) }
+                    painter.measure(cue.copy(fit = fit), p.style, size.width, size.height, position).let { Box(it.left / size.width, it.top / size.height, it.right / size.width, it.bottom / size.height) }
                 }
             }
             places = found
@@ -206,9 +212,20 @@ class Studio(app: Application) {
     fun avoidFaces(on: Boolean) {
         searching?.cancel()
         faceSearch = null
+        prefs.edit().putBoolean("faces", on).apply()
         change { it.copy(avoidFaces = on) }
+        if (on && project?.faces == null) findFaces()
+    }
+
+    /** Closes the top of the picture, where a trailer usually is. Nobody wants the captions on the face below it instead. */
+    fun keepOffTrailer(on: Boolean) {
+        close(if (on) Box(0f, 0f, 1f, 0.4f) else null)
+        if (on && project?.avoidFaces == false) avoidFaces(true)
+    }
+
+    /** [quiet] when the person did not just ask for it. */
+    private fun findFaces(quiet: Boolean = false) {
         val p = project ?: return
-        if (!on || p.faces != null) return
         faceSearch = 0f
         searching = scope.launch {
             val found = try {
@@ -222,7 +239,7 @@ class Studio(app: Application) {
             if (project?.id != p.id) return@launch
             faceSearch = null
             if (found.isNullOrEmpty()) {
-                notice = if (found == null) "The faces in this video could not be found." else "No face was found in this video."
+                if (!quiet) notice = if (found == null) "The faces in this video could not be found." else "No face was found in this video."
                 change { it.copy(avoidFaces = false) }
             } else change { it.copy(faces = found, ignored = emptySet()) }
         }
@@ -238,7 +255,13 @@ class Studio(app: Application) {
     }
 
     /** Chooses whether captions may cover this face. */
-    fun toggleFace(person: Int) = change { it.copy(ignored = if (person in it.ignored) it.ignored - person else it.ignored + person) }
+    fun toggleFace(person: Int) {
+        change { it.copy(ignored = if (person in it.ignored) it.ignored - person else it.ignored + person) }
+        // A tap meant to play the video can land on a face.
+        notice = if (person in project?.ignored.orEmpty()) "Captions may cover this face now. Tap it again to keep them off." else "Captions keep off this face."
+    }
+
+    fun keepOffAllFaces() = change { it.copy(ignored = emptySet()) }
 
     // ---- Sounds ----
 
@@ -596,7 +619,8 @@ class Studio(app: Application) {
             recentCorrections = emptySet()
             project = Project(UUID.randomUUID().toString(), nameOf(uri), uri.toString(), System.currentTimeMillis(), read.durationMs, style = style,
                 // People often cut all their videos the same way.
-                closed = prefs.getString("closed", null)?.takeIf { TikTok.fits(read.width, read.height) }?.let { runCatching { Box.fromJson(JSONArray(it)) }.getOrNull() })
+                closed = prefs.getString("closed", null)?.takeIf { TikTok.fits(read.width, read.height) }?.let { runCatching { Box.fromJson(JSONArray(it)) }.getOrNull() },
+                avoidFaces = prefs.getBoolean("faces", false))
             show(read)
             screen = Screen.SETUP
             saveNow()
@@ -935,6 +959,7 @@ class Studio(app: Application) {
         exporter = e
         scope.launch {
             // After a fresh start the places away from faces may not be known yet.
+            searching?.join()
             placeAgain()
             placing?.join()
             if (exporter === e) e.start(Uri.parse(p.video), source, cues, p.style, shortSide, p.heard, bank)

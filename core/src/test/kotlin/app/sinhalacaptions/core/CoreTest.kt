@@ -341,20 +341,20 @@ class CoreTest {
     @Test fun captionsMoveAwayFromFacesAndStayStill() {
         fun cue(i: Int) = Cue(i, listOf(Word("a", i * 1000L, i * 1000L + 1000, 0)), i * 1000L + 1000)
         val cues = (0 until 9).map(::cue)
-        val room = { _: Cue, y: Float -> Box(0.1f, y - 0.05f, 0.9f, y + 0.05f) }
+        val room = { _: Cue, y: Float, _: Int -> Box(0.1f, y - 0.05f, 0.9f, y + 0.05f) }
         fun face(y: Float) = Box(0.3f, y - 0.1f, 0.7f, y + 0.1f)
         // The face is where the captions are, except in the middle three seconds.
         val looks = (0 until 30).map { it * 300L }.map { it to listOf(face(if (it in 3000..5999) 0.2f else 0.72f)) }
         val faces = Faces.follow(looks)
-        val places = Faces.places(cues, faces, 300, 0.72f, follow = true, room = room)
+        val places = Faces.places(cues, faces, 300, 0.72f, follow = true, room = room).map { it.at }
         places.forEachIndexed { i, y ->
-            val at = room(cues[i], y ?: 0.72f)
+            val at = room(cues[i], y ?: 0.72f, 0)
             Faces.during(faces, cues[i].startMs, cues[i].endMs, 300).forEach { assertEquals(0f, Faces.whole(it.box).under(at), 0.01f, "caption $i at $y") }
         }
         assertTrue(places.toSet().size <= 3, "it does not wander: $places")
         // Without a face in the way nothing moves.
-        assertTrue(Faces.places(cues, Faces.follow(looks.map { it.first to listOf(face(0.3f)) }), 300, 0.72f, room = room).all { it == null })
-        assertTrue(Faces.places(cues, emptyList(), 300, 0.72f, room = room).all { it == null })
+        assertTrue(Faces.places(cues, Faces.follow(looks.map { it.first to listOf(face(0.3f)) }), 300, 0.72f, room = room).all { it == Spot(null) })
+        assertTrue(Faces.places(cues, emptyList(), 300, 0.72f, room = room).all { it == Spot(null) })
         // When a face fills the picture, a place is still found.
         assertEquals(9, Faces.places(cues, Faces.follow(looks.map { it.first to listOf(Box(0f, 0f, 1f, 1f)) }), 300, 0.72f, room = room).size)
     }
@@ -373,7 +373,7 @@ class CoreTest {
 
     @Test fun captionsStayInOnePlaceAndOffTheTrailer() {
         val cues = (0 until 20).map { Cue(it, listOf(Word("a", it * 1000L, it * 1000L + 1000, 0)), it * 1000L + 1000) }
-        val room = { _: Cue, y: Float -> Box(0.1f, y - 0.05f, 0.9f, y + 0.05f) }
+        val room = { _: Cue, y: Float, _: Int -> Box(0.1f, y - 0.05f, 0.9f, y + 0.05f) }
         // A trailer at the top with faces that come and go, and a person below who moves a little.
         val looks = (0 until 66).map { i -> i * 300L to listOfNotNull(
             Box(0.4f, 0.62f + i % 5 * 0.01f, 0.65f, 0.8f + i % 5 * 0.01f), if (i / 7 % 2 == 0) Box(0.2f + i % 3 * 0.2f, 0.05f, 0.4f + i % 3 * 0.2f, 0.25f) else null) }
@@ -381,15 +381,15 @@ class CoreTest {
         val trailer = Box(0f, 0f, 1f, 0.32f)
         fun check(places: List<Float?>, closed: Box?) {
             assertEquals(1, places.toSet().size, "one place: $places")
-            val at = room(cues[0], places[0] ?: 0.72f)
+            val at = room(cues[0], places[0] ?: 0.72f, 0)
             if (closed != null) assertEquals(0f, at.under(closed))
             faces.filter { closed?.holds(it.box) != true }.forEach { assertEquals(0f, it.box.under(at), 0.01f) }
         }
-        check(Faces.places(cues, faces, 300, 0.72f, closed = trailer, room = room), trailer)
-        check(Faces.places(cues, faces, 300, 0.72f, room = room), null)
+        check(Faces.places(cues, faces, 300, 0.72f, closed = trailer, room = room).map { it.at }, trailer)
+        check(Faces.places(cues, faces, 300, 0.72f, room = room).map { it.at }, null)
         // Also when they may move, they do not go onto the trailer, and not without a face in the video either.
         for (wanted in listOf(0.1f, 0.72f)) for (some in listOf(faces, emptyList())) for (follow in listOf(true, false))
-            Faces.places(cues, some, 300, wanted, follow, trailer, room).forEach { assertEquals(0f, room(cues[0], it ?: wanted).under(trailer)) }
+            Faces.places(cues, some, 300, wanted, follow, trailer, room).forEach { assertEquals(0f, room(cues[0], it.at ?: wanted, 0).under(trailer)) }
     }
 
     @Test fun theClosedPartCanBeChanged() {
@@ -403,5 +403,28 @@ class CoreTest {
         assertEquals(1f, small.pull(small.grip(0.4f, 0.35f, 0.1f, 0.05f), 0.9f, 0f).right, 0.001f)
         val p = Project("1", "n", "v", 1, 2, closed = Box(0f, 0f, 1f, 0.32f), follow = true)
         assertEquals(p, Project.fromJson(p.toJson()))
+        // A project from before 0.6.6 gets the face below its trailer protected as well, and keeps a later choice.
+        assertTrue(Project.fromJson(p.toJson().replace("\"made\":1,", "").replace(",\"made\":1", "")).avoidFaces)
+    }
+
+    /** A trailer on top, a face right below it, and TikTok's text at the bottom leave only a low strip for captions. */
+    @Test fun tallCaptionsBecomeSmallerNextToAFace() {
+        val cues = (0 until 6).map { Cue(it, listOf(Word("a", it * 1000L, it * 1000L + 1000, 0)), it * 1000L + 1000) }
+        val faces = (0..20).map { Face(0, it * 300L, Box(0.35f, 0.49f, 0.65f, 0.69f)) }
+        val trailer = Box(0f, 0f, 1f, 0.4f)
+        // The first caption is low enough with its words next to each other, the others need to be smaller too.
+        val room = { c: Cue, y: Float, f: Int ->
+            val tall = (if (f == 0) 0.34f else if (c.first == 0) 0.1f else 0.24f) * Fit.ALL[f].size - if (Fit.ALL[f].emoji) 0f else 0.07f
+            val middle = y.coerceIn(tall / 2, 0.88f - tall / 2)
+            Box(0.3f, middle - tall / 2, 0.7f, middle + tall / 2)
+        }
+        val spots = Faces.places(cues, faces, 300, 0.72f, closed = trailer, room = room)
+        assertEquals(1, spots.map { it.at }.toSet().size)
+        assertEquals(1, spots[0].fit)
+        for ((cue, spot) in cues.zip(spots)) {
+            val at = room(cue, spot.at ?: 0.72f, spot.fit)
+            assertEquals(0f, Faces.whole(faces[0].box).under(at), 0.005f, "$spot")
+            assertEquals(0f, at.under(trailer), 0.005f)
+        }
     }
 }

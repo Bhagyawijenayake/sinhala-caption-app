@@ -17,8 +17,8 @@ android {
         applicationId = "app.sinhalacaptions"
         minSdk = 29
         targetSdk = 36
-        versionCode = 12
-        versionName = "0.6.5"
+        versionCode = 13
+        versionName = "0.6.6"
         buildConfigField("String", "UPDATE_URL", "\"${property("updateUrl")}\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
