@@ -93,8 +93,11 @@ class CaptionOverlay(fonts: Fonts, private val cues: List<Cue>, private val styl
         // Up to five rows, and an emoji above or below them.
         val tallest = letter * (1.7f * 5 + if (style.emojis) CaptionPainter.EMOJI_SIZE * 3 else 0f) +
             if (style.english) min(video.width, video.height) * 0.05f * 6 else 0f
-        height = min(video.height, tallest.toInt() / 2 * 2)
-        top = (style.position * video.height - height / 2f).toInt().coerceIn(0, video.height - height)
+        val free = if (style.clear && TikTok.fits(video.width, video.height)) TikTok.free(video.width.toFloat(), video.height.toFloat(), style.across, style.position) else null
+        // Beside TikTok's buttons the rows are shorter, so there can be more of them.
+        height = min(video.height, (tallest * if (free != null) 1.4f else 1f).toInt() / 2 * 2)
+        val middle = (style.position * video.height).let { if (free != null) it.coerceIn(free.top, free.bottom) else it }
+        top = (middle - height / 2f).toInt().coerceIn(0, video.height - height)
         // This scale runs from 1 at the top of the picture to -1 at the bottom.
         place = StaticOverlaySettings.Builder()
             .setBackgroundFrameAnchor(0f, 1f - 2f * (top + height / 2f) / video.height).build()

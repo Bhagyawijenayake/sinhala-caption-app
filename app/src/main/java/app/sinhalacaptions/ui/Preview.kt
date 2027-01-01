@@ -9,11 +9,13 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -34,6 +36,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
@@ -52,6 +55,7 @@ import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -59,33 +63,12 @@ import androidx.compose.ui.viewinterop.AndroidView
 import app.sinhalacaptions.CaptionPainter
 import app.sinhalacaptions.Fonts
 import app.sinhalacaptions.Studio
+import app.sinhalacaptions.TikTok
 import app.sinhalacaptions.core.Cue
 import app.sinhalacaptions.core.Style
 import app.sinhalacaptions.core.Word
 import app.sinhalacaptions.core.Words
 import kotlin.math.abs
-
-/**
- * Where TikTok puts its own buttons and text on a full-screen video. Measured on the For You screen of the Android app in
- * December 2026 (a 1080 pixel wide phone). TikTok keeps its buttons at a fixed distance from the bottom of the video,
- * so everything is counted from there, in units of 1/[WIDE] of the width of the video. Other phones differ a little.
- */
-object TikTok {
-    const val WIDE = 1162f
-
-    /** The places in a video of this size that TikTok covers, in pixels of the video. */
-    fun zones(width: Float, height: Float): List<RectF> {
-        val u = width / WIDE
-        return listOf(
-            RectF(width - 190 * u, height - 1030 * u, width, height),
-            RectF(0f, height - 230 * u, width - 190 * u, height),
-            RectF(0f, 0f, width, 235 * u),
-        )
-    }
-
-    fun covers(c: RectF, width: Int, height: Int) = zones(width.toFloat(), height.toFloat()).any { RectF.intersects(it, c) }
-    fun fits(width: Int, height: Int) = height > width * 1.5f
-}
 
 /** The playing video with its captions on top. Tap to play, drag to move the caption. */
 @Composable
@@ -164,9 +147,12 @@ fun VideoStage(studio: Studio, playing: Boolean, time: State<Long>, modifier: Mo
                 Text(if (sample) "Sample words" else "Drag the words to move them", Modifier.padding(10.dp).background(if (sample) Night.copy(alpha = 0.6f) else Sun, RoundedCornerShape(10.dp)).padding(10.dp, 6.dp),
                     if (sample) Cream else OnFlame, style = MaterialTheme.typography.labelMedium)
             }
-            AnimatedVisibility(guide && covered, Modifier.align(Alignment.TopCenter).padding(top = fit * info.width * 0.18f), enter = fadeIn(), exit = fadeOut()) {
-                Text("TikTok may cover this", Modifier.padding(8.dp).background(Sun, RoundedCornerShape(8.dp)).padding(8.dp, 5.dp),
-                    OnFlame, style = MaterialTheme.typography.labelSmall)
+            // Yellow while the caption on the screen is covered.
+            AnimatedVisibility(guide && !style.clear && !dragging, Modifier.align(BiasAlignment(0f, -0.42f)), enter = fadeIn(), exit = fadeOut()) {
+                Box(Modifier.heightIn(min = 44.dp).clip(RoundedCornerShape(14.dp)).background(if (covered) Sun else Night.copy(alpha = 0.72f))
+                    .clickable(role = Role.Button) { studio.keepClear(true) }.padding(14.dp, 8.dp), Alignment.Center) {
+                    Text("Fix hidden captions", color = if (covered) OnFlame else Cream, style = MaterialTheme.typography.labelMedium)
+                }
             }
         }
     }

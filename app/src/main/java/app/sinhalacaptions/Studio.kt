@@ -405,6 +405,8 @@ class Studio(app: Application) {
 
     fun chooseModel(index: Int) { model = index; prefs.edit().putInt("model", index).apply() }
     fun showTikTokGuide(on: Boolean) { tikTokGuide = on; prefs.edit().putBoolean("tiktok", on).apply() }
+    /** Fits all captions around TikTok's buttons. New videos start the way it was left. */
+    fun keepClear(on: Boolean) { restyle { it.copy(clear = on) }; prefs.edit().putBoolean("clear", on).apply() }
     /** True when a word typed in Singlish should stay as it is. */
     fun staysEnglish(typed: String): Boolean {
         val word = typed.trimEnd('.', ',', '?', '!').lowercase()
@@ -513,7 +515,7 @@ class Studio(app: Application) {
             if (read == null || read.width == 0) { notice = "This video could not be opened."; return@launch }
             // Keeps access to the video after the app is closed, so the project can be opened again.
             runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-            val style = myStyles.firstOrNull() ?: projects.firstOrNull { it.id != SAMPLE }?.style ?: Style.USUAL
+            val style = (myStyles.firstOrNull() ?: projects.firstOrNull { it.id != SAMPLE }?.style ?: Style.USUAL).copy(clear = prefs.getBoolean("clear", true))
             recentCorrections = emptySet()
             project = Project(UUID.randomUUID().toString(), nameOf(uri), uri.toString(), System.currentTimeMillis(), read.durationMs, style = style)
             show(read)

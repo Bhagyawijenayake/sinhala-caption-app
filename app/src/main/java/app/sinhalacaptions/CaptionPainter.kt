@@ -32,7 +32,7 @@ import kotlin.math.sin
  */
 class CaptionPainter(private val fonts: Fonts) {
     private class Placed(val text: String, val left: Float, val baseline: Float, val width: Float, val scale: Float)
-    private data class Key(val words: List<String>, val strong: List<Boolean>, val font: String, val size: Float, val outline: Float, val marker: Boolean, val stack: Boolean, val side: Float, val width: Int, val height: Int)
+    private data class Key(val words: List<String>, val strong: List<Boolean>, val font: String, val size: Float, val outline: Float, val marker: Boolean, val stack: Boolean, val side: Float, val width: Int, val height: Int, val unit: Int)
     private class Layout(val size: Float, val words: List<Placed>, val width: Float, val height: Float, val ascent: Float, val descent: Float, val over: Float)
 
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG or Paint.LINEAR_TEXT_FLAG)
@@ -57,7 +57,21 @@ class CaptionPainter(private val fonts: Fonts) {
 
     /** Draws in a space of [width] by [height] pixels, the size of the video. Returns where the caption is. */
     fun draw(canvas: Canvas, cue: Cue, timeMs: Long, style: Style, width: Int, height: Int): RectF {
-        val l = layoutFor(cue, style, width, height)
+        val unit = min(width, height)
+        if (!style.clear || !TikTok.fits(width, height)) return draw(canvas, cue, timeMs, style, width, height, unit)
+        // The caption is drawn as if the free part were the whole video, so nothing of it can leave that part.
+        val free = TikTok.free(width.toFloat(), height.toFloat(), style.across, style.position)
+        val inside = style.copy(across = 0.5f, position = ((style.position * height - free.top) / free.height()).coerceIn(0f, 1f))
+        canvas.save()
+        canvas.translate(free.left, free.top)
+        val bounds = draw(canvas, cue, timeMs, inside, free.width().toInt(), free.height().toInt(), unit)
+        canvas.restore()
+        return bounds.apply { offset(free.left, free.top) }
+    }
+
+    /** [unit] is the shorter side of the video, which the size of the text is counted from. */
+    private fun draw(canvas: Canvas, cue: Cue, timeMs: Long, style: Style, width: Int, height: Int, unit: Int): RectF {
+        val l = layoutFor(cue, style, width, height, unit)
         val pad = l.size * if (style.boxColor != 0) 0.42f else 0.16f
         val halfW = l.width / 2 + pad
         val halfH = l.height / 2 + pad * 0.7f
@@ -72,7 +86,7 @@ class CaptionPainter(private val fonts: Fonts) {
 
         // The English line keeps its place while the captions above it change, so it is easy to read.
         // It does not depend on whether this caption has a bigger word in it.
-        val english = if (style.english && cue.english.isNotEmpty()) englishFor(cue.english, style, width, height) else null
+        val english = if (style.english && cue.english.isNotEmpty()) englishFor(cue.english, style, width, height, unit) else null
         var above = if (style.boxColor != 0) halfH else l.height / 2
         var below = above
         if (english != null) {
@@ -473,14 +487,14 @@ class CaptionPainter(private val fonts: Fonts) {
     private fun length(text: String) = text.split(' ').let { all -> all.sumOf { fill.measureText(it).toDouble() }.toFloat() + space() * (all.size - 1) }
 
     /** Breaks the English sentence into rows of about the same length, and makes it smaller if it needs more than two. */
-    private fun englishFor(text: String, style: Style, width: Int, height: Int): Second {
-        val wanted = listOf(text, style.font, style.size, width, height)
+    private fun englishFor(text: String, style: Style, width: Int, height: Int, unit: Int): Second {
+        val wanted = listOf(text, style.font, style.size, width, height, unit)
         second?.let { if (secondKey == wanted) return it }
         fill.typeface = fonts.typeface(style.font)
         val room = width * 0.88f
         val words = text.split(' ')
         // Big looks would make the English too big, and quiet ones too small to read.
-        var size = min(width, height) * (style.size * 0.6f).coerceIn(0.036f, 0.05f)
+        var size = unit * (style.size * 0.6f).coerceIn(0.036f, 0.05f)
         var rows: List<String>
         while (true) {
             fill.textSize = size
@@ -511,11 +525,11 @@ class CaptionPainter(private val fonts: Fonts) {
     }
 
     /** Places the words around the middle of the caption, on as many rows as they need. */
-    private fun layoutFor(cue: Cue, style: Style, width: Int, height: Int): Layout {
-        val wanted = Key(cue.words.map { it.text }, cue.words.map { style.strong && it.strong }, style.font, style.size, style.outline, style.highlight in listOf(Highlight.MARKER, Highlight.FLASH, Highlight.FRAME), style.stack && cue.words.size <= 4, side(style), width, height)
+    private fun layoutFor(cue: Cue, style: Style, width: Int, height: Int, unit: Int): Layout {
+        val wanted = Key(cue.words.map { it.text }, cue.words.map { style.strong && it.strong }, style.font, style.size, style.outline, style.highlight in listOf(Highlight.MARKER, Highlight.FLASH, Highlight.FRAME), style.stack && cue.words.size <= 4, side(style), width, height, unit)
         layout?.let { if (key == wanted) return it }
         fill.typeface = fonts.typeface(style.font)
-        val full = min(width, height) * style.size
+        val full = unit * style.size
         var made = place(wanted, full, style)
         // Many rows of big words on a wide video can be taller than the picture.
         if (made.height > height * 0.9f) made = place(wanted, full * height * 0.9f / made.height, style)

@@ -66,12 +66,14 @@ data class Style(
     val boxEdge: Int = 0,
     /** Fades the caption out before the next one. */
     val leave: Boolean = false,
+    /** Keeps the captions of a tall video clear of the buttons and text that TikTok puts on it. */
+    val clear: Boolean = false,
 ) {
     /** The colour of important words. Neon light has the colour of the text, so there only the size changes. */
     val strongInk get() = if (strongColor != 0) strongColor else if (glow > 0) textColor else highlightColor
 
     /** A new preset changes the look but keeps where the person placed the captions, and what they switched on. */
-    fun withPreset(next: Style) = next.copy(position = position, across = across, strong = strong, emojis = emojis, english = english, englishColor = englishColor)
+    fun withPreset(next: Style) = next.copy(position = position, across = across, strong = strong, emojis = emojis, english = english, englishColor = englishColor, clear = clear)
 
     fun toJson(): JSONObject = JSONObject()
         .put("preset", preset).put("font", font).put("textColor", textColor).put("highlightColor", highlightColor)
@@ -80,7 +82,7 @@ data class Style(
         .put("textColor2", textColor2).put("depth", depth.toDouble())
         .put("size", size.toDouble()).put("position", position.toDouble()).put("across", across.toDouble()).put("wordsPerCue", wordsPerCue)
         .put("strong", strong).put("strongColor", strongColor).put("emojis", emojis).put("english", english).put("englishColor", englishColor)
-        .put("stack", stack).put("decor", decor.name).put("highlightColor2", highlightColor2).put("boxRound", boxRound.toDouble()).put("boxEdge", boxEdge).put("leave", leave)
+        .put("stack", stack).put("decor", decor.name).put("highlightColor2", highlightColor2).put("boxRound", boxRound.toDouble()).put("boxEdge", boxEdge).put("leave", leave).put("clear", clear)
 
     companion object {
         const val WHITE = -1
@@ -100,7 +102,7 @@ data class Style(
                 j.optBoolean("strong", d.strong), j.optInt("strongColor"), j.optBoolean("emojis"),
                 j.optBoolean("english"), j.optInt("englishColor", d.englishColor),
                 j.optBoolean("stack"), Decor.entries.find { it.name == j.optString("decor") } ?: d.decor, j.optInt("highlightColor2"),
-                j.optDouble("boxRound", d.boxRound.toDouble()).toFloat(), j.optInt("boxEdge"), j.optBoolean("leave"),
+                j.optDouble("boxRound", d.boxRound.toDouble()).toFloat(), j.optInt("boxEdge"), j.optBoolean("leave"), j.optBoolean("clear"),
             )
         }
 

@@ -109,6 +109,7 @@ import androidx.compose.ui.unit.sp
 import app.sinhalacaptions.Export
 import app.sinhalacaptions.Fonts
 import app.sinhalacaptions.Studio
+import app.sinhalacaptions.TikTok
 import app.sinhalacaptions.core.Cue
 import app.sinhalacaptions.core.Decor
 import app.sinhalacaptions.core.Highlight
@@ -321,6 +322,7 @@ private fun TextTab(studio: Studio, style: Style) {
         Group("Place") {
             Choices(listOf(0.18f, 0.5f, 0.72f), style.position, { mapOf(0.18f to "Top", 0.5f to "Middle")[it] ?: "Bottom" }) { y -> set { it.copy(position = y, across = 0.5f) } }
             Text("You can also drag the caption on the video.", Modifier.padding(20.dp, 10.dp, 20.dp, 0.dp), Sand, style = MaterialTheme.typography.bodySmall)
+            if (studio.info?.let { TikTok.fits(it.width, it.height) } == true) SwitchLine("Keep clear of TikTok's buttons", style.clear, studio::keepClear)
         }
     }
 }

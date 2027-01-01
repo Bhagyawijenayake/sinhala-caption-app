@@ -23,7 +23,6 @@ import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import app.sinhalacaptions.ui.Tab
-import app.sinhalacaptions.ui.TikTok
 import app.sinhalacaptions.ui.tikTokGuide
 import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
 import androidx.test.runner.lifecycle.Stage
@@ -177,6 +176,63 @@ class PhoneTest {
         assertTrue("name", covers(200f, 1890f))
         assertTrue("tabs", covers(865f, 172f))
         for ((x, y) in listOf(581f to 1033f, 581f to 1700f, 1035f to 900f)) assertFalse("free at $x, $y", covers(x, y))
+    }
+
+    /** With "Keep clear of TikTok's buttons" on, no look may reach under them, wherever the caption was put. */
+    @Test fun captionsStayClearOfTikTok() {
+        val w = 232; val h = 412
+        val b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val zones = TikTok.zones(w.toFloat(), h.toFloat()).map { android.graphics.Rect().apply { it.round(this) } }
+        val pixels = IntArray(w * h)
+        val problems = sortedSetOf<String>()
+        val sheet = Bitmap.createBitmap(6 * (w + 8), 2 * (h + 8), Bitmap.Config.ARGB_8888); var cell = 0
+        Style.PRESETS.forEachIndexed { n, look ->
+            val painter = CaptionPainter(fonts)
+            for ((across, down) in listOf(0.5f to 0.72f, 0.5f to 0.5f, 0.95f to 0.98f, 0.05f to 0.02f)) {
+                val style = look.copy(across = across, position = down, clear = true, english = down == 0.72f, emojis = true)
+                val words = cue("අද විශ්වවිද්\u200dයාලයේදී congratulations").words.mapIndexed { i, it -> it.copy(strong = i == 1, emoji = if (i == 1) "🎓" else "") }
+                val one = Words.group(words, look.wordsPerCue).last().copy(english = "Today at the university, congratulations")
+                for (at in listOf(160L, 540, 1080)) {
+                    if (one.startMs + at >= one.endMs) continue
+                    b.eraseColor(0)
+                    val where = painter.draw(Canvas(b), one, one.startMs + at, style, w, h)
+                    if (TikTok.covers(where, w, h)) problems += "${look.preset} bounds at $across $down"
+                    for (z in zones) {
+                        b.getPixels(pixels, 0, z.width(), z.left, z.top, z.width(), z.height())
+                        // The first two lines beside the edge are left out, because the edges of the letters are soft.
+                        for (y in 2 until z.height() - 2) for (x in (if (z.left > 0) 2 else 0) until z.width()) if (pixels[y * z.width() + x] ushr 24 > 150) problems += "${look.preset} at $across $down"
+                    }
+                }
+                if (n in listOf(0, 1, 5, 13, 18, 25) && (down == 0.72f || down == 0.5f)) {
+                    val c = Canvas(sheet); val k = cell / 2 + cell % 2 * 6; cell++
+                    c.translate((k % 6) * (w + 8f), (k / 6) * (h + 8f)); c.drawRect(0f, 0f, w.toFloat(), h.toFloat(), Paint().apply { color = Color.rgb(80, 100, 110) })
+                    painter.draw(c, one, minOf(one.endMs - 1, one.words.last().startMs + 400), style, w, h)
+                    CanvasDrawScope().draw(Density(1f), LayoutDirection.Ltr, androidx.compose.ui.graphics.Canvas(c), Size(w.toFloat(), h.toFloat())) { tikTokGuide(warn = false) }
+                }
+            }
+        }
+        save(sheet, "clear")
+        assertTrue("${problems.size}: $problems", problems.isEmpty())
+    }
+
+    /** The saved video has the caption in the same free place as the preview. */
+    @Test fun exportStaysClearOfTikTok() {
+        val info = VideoInfo.read(context, clip)
+        val style = Style.USUAL.copy(position = 0.98f, across = 0.95f, clear = true)
+        val cues = Words.group(Words.fromLines(listOf(Caption(0, 1800, "අද internationalization"))), 3)
+        val done = CountDownLatch(1)
+        var saved: Uri? = null
+        tools.runOnMainSync { VideoExporter(context, fonts, {}, { u, _ -> saved = u; done.countDown() }, { done.countDown() }).start(clip, info, cues, style, null, bank = SoundBank(context)) }
+        assertTrue("export finished in time", done.await(9, TimeUnit.MINUTES))
+        fun pixels(of: Uri) = android.media.MediaMetadataRetriever().run { setDataSource(context, of); getFrameAtTime(1_500_000, android.media.MediaMetadataRetriever.OPTION_CLOSEST)!!.also { release() } }
+            .let { f -> IntArray(1080 * 1920).also { f.getPixels(it, 0, 1080, 0, 0, 1080, 1920) } }
+        val before = pixels(clip); val after = pixels(saved!!)
+        context.contentResolver.delete(saved!!, null, null)
+        val free = TikTok.free(1080f, 1920f, style.across, style.position)
+        fun yellow(c: Int) = Color.red(c) > 200 && Color.green(c) in 150..240 && Color.blue(c) < 120
+        // The test video has some yellow of its own.
+        val (inside, outside) = after.indices.filter { yellow(after[it]) && !yellow(before[it]) }.partition { free.contains((it % 1080).toFloat(), (it / 1080).toFloat()) }
+        assertTrue("the word is whole: ${inside.size} inside, ${outside.size} outside", inside.size > 3000 && outside.size < 600)
     }
 
     /** The English line below captions with different heights, near the bottom, and with a long sentence. */
@@ -385,6 +441,9 @@ class PhoneTest {
         reset(studio)
         ui { studio.openWith(clip, lines, "Film review"); studio.showTikTokGuide(true); studio.tab = Tab.TEXT }
         a.photo("5-text")
+        ui { studio.keepClear(true) }
+        a.photo("5-clear")
+        assertTrue("the fix is kept with the project", studio.project!!.style.clear)
         ui { studio.restyle { it.copy(position = 0.4f) } }
         val id = studio.project!!.id
         ui { a.moveTaskToBack(true) }
