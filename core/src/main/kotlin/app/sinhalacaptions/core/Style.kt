@@ -4,22 +4,32 @@ import org.json.JSONObject
 
 /**
  * How the word being spoken stands out. DIM keeps the words that are still to come faint. FLASH blinks a box behind the
- * word, and FRAME draws a box with corner points around it, like a picked object in a drawing app.
+ * word, and FRAME draws a box with corner points around it, like a picked object in a drawing app. GLIDE is one patch of
+ * colour that moves from word to word.
  */
-enum class Highlight { NONE, COLOR, MARKER, GLOW, GROW, FILL, UNDERLINE, DIM, FLASH, FRAME }
+enum class Highlight { NONE, COLOR, MARKER, GLOW, GROW, FILL, UNDERLINE, DIM, FLASH, FRAME, GLIDE }
 
-/** Small drawings that belong to a caption. FLOWER is an araliya on the corner, and RAYS burst from the spoken word. */
-enum class Decor { NONE, STARS, FLOWER, RAYS }
+/**
+ * Small drawings that belong to a caption. FLOWER is an araliya on the corner, and RAYS burst from the spoken word.
+ * CIRCLE and PEN are drawn by hand around and behind the key word when it is spoken. SHINE lets a light run over the
+ * letters once. PAPER puts every word on its own cut-out piece of paper, and BUBBLE gives the box a tail, like speech.
+ */
+enum class Decor { NONE, STARS, FLOWER, RAYS, CIRCLE, PEN, SHINE, PAPER, BUBBLE }
 
 /**
  * How a caption comes onto the screen. WORDS pops in each word as it is spoken, and TYPE writes it letter by letter.
  * FLICKER is a neon light that comes on, SLAM lands from close up, BLUR comes into focus and SLIDE comes in from the side.
  * SWEEP, HEAT, DROP and ZOOM bring in each word as it is spoken, in the highlight colour, which then cools to the text colour.
+ * REVEAL lets the words rise from behind a hidden edge, LETTERS brings in one letter after the other, JELLY wobbles each
+ * word as it is spoken, and SIGNAL starts with shifted colours, like a bad picture that becomes clear.
  */
-enum class Motion { NONE, FADE, POP, RISE, BOUNCE, TYPE, FLICKER, WORDS, SLAM, BLUR, SLIDE, SWEEP, HEAT, DROP, ZOOM;
+enum class Motion { NONE, FADE, POP, RISE, BOUNCE, TYPE, FLICKER, WORDS, SLAM, BLUR, SLIDE, SWEEP, HEAT, DROP, ZOOM, REVEAL, LETTERS, JELLY, SIGNAL;
 
     /** True when words that have not been spoken yet are not shown. */
-    val byWord get() = this == TYPE || this == WORDS || this >= SWEEP
+    val byWord get() = this == TYPE || this == WORDS || this == JELLY || this in SWEEP..ZOOM
+
+    /** True when the words come in with the highlight colour. */
+    val coloured get() = this in SWEEP..ZOOM || this == SIGNAL
 }
 
 /** The full look of the captions. Sizes are shares of the text size, or of the video. Colours are ARGB. */
@@ -68,7 +78,18 @@ data class Style(
     val leave: Boolean = false,
     /** Keeps the captions of a tall video clear of the buttons and text that TikTok puts on it. */
     val clear: Boolean = false,
+    /** Another font for the key word of each caption. Empty means the same font. */
+    val strongFont: String = "",
 ) {
+    /** True when one word of every caption has to stand out, also when none was picked as important. */
+    val needsKey get() = strongFont.isNotEmpty() || decor == Decor.CIRCLE || decor == Decor.PEN || decor == Decor.PAPER
+
+    /** Which words of a caption stand out: the important ones, or else the longest when the look needs one. */
+    fun keyWords(words: List<Word>): List<Boolean> {
+        val longest = if (needsKey && words.none { it.strong }) words.indices.maxByOrNull { words[it].text.length } else null
+        return words.mapIndexed { i, it -> it.strong || i == longest }
+    }
+
     /** The colour of important words. Neon light has the colour of the text, so there only the size changes. */
     val strongInk get() = if (strongColor != 0) strongColor else if (glow > 0) textColor else highlightColor
 
@@ -82,7 +103,7 @@ data class Style(
         .put("textColor2", textColor2).put("depth", depth.toDouble())
         .put("size", size.toDouble()).put("position", position.toDouble()).put("across", across.toDouble()).put("wordsPerCue", wordsPerCue)
         .put("strong", strong).put("strongColor", strongColor).put("emojis", emojis).put("english", english).put("englishColor", englishColor)
-        .put("stack", stack).put("decor", decor.name).put("highlightColor2", highlightColor2).put("boxRound", boxRound.toDouble()).put("boxEdge", boxEdge).put("leave", leave).put("clear", clear)
+        .put("stack", stack).put("decor", decor.name).put("highlightColor2", highlightColor2).put("boxRound", boxRound.toDouble()).put("boxEdge", boxEdge).put("leave", leave).put("clear", clear).put("strongFont", strongFont)
 
     companion object {
         const val WHITE = -1
@@ -102,7 +123,7 @@ data class Style(
                 j.optBoolean("strong", d.strong), j.optInt("strongColor"), j.optBoolean("emojis"),
                 j.optBoolean("english"), j.optInt("englishColor", d.englishColor),
                 j.optBoolean("stack"), Decor.entries.find { it.name == j.optString("decor") } ?: d.decor, j.optInt("highlightColor2"),
-                j.optDouble("boxRound", d.boxRound.toDouble()).toFloat(), j.optInt("boxEdge"), j.optBoolean("leave"), j.optBoolean("clear"),
+                j.optDouble("boxRound", d.boxRound.toDouble()).toFloat(), j.optInt("boxEdge"), j.optBoolean("leave"), j.optBoolean("clear"), j.optString("strongFont"),
             )
         }
 
@@ -113,6 +134,22 @@ data class Style(
 
         /** Ready-made looks for different kinds of videos. Each sets the font, colours and animation together. */
         val GROUPS = listOf(
+            "New" to listOf(
+                Style("Glider", "GoogleSans", highlightColor = rgb(0xFF4B3E), highlight = Highlight.GLIDE, motion = Motion.RISE, outline = 0f, shadow = true, size = 0.076f, wordsPerCue = 4),
+                Style("Magazine", "GoogleSans", textColor = rgb(0xFFF8EC), highlight = Highlight.NONE, motion = Motion.REVEAL, outline = 0f, shadow = true, size = 0.062f, wordsPerCue = 4, strongColor = rgb(0xFFD88A), strongFont = "NotoSerifSinhala"),
+                Style("Circled", "HindColombo", highlightColor = rgb(0xFF3B30), highlight = Highlight.NONE, motion = Motion.FADE, outline = 0f, shadow = true, size = 0.076f, wordsPerCue = 4, strongColor = WHITE, decor = Decor.CIRCLE),
+                Style("Highlighter", "GoogleSans", highlightColor = rgb(0xFFE94A), highlight = Highlight.NONE, motion = Motion.FADE, outline = 0f, shadow = true, size = 0.074f, wordsPerCue = 4, strongColor = WHITE, decor = Decor.PEN),
+                Style("Curtain", "Montserrat", highlightColor = rgb(0x7CF5C4), highlight = Highlight.COLOR, motion = Motion.REVEAL, outline = 0f, shadow = true, size = 0.078f, wordsPerCue = 4),
+                Style("Podcast", "GoogleSans", textColor = rgb(0x17171A), highlight = Highlight.DIM, motion = Motion.POP, outline = 0f, boxColor = WHITE, boxRound = 0.6f, size = 0.062f, wordsPerCue = 5, strongColor = rgb(0x2F5BFF)),
+                Style("Glass", "HindColombo", highlightColor = rgb(0x9FE8FF), highlight = Highlight.COLOR, motion = Motion.BLUR, outline = 0f, boxColor = 0x8C10161C.toInt(), boxRound = 0.55f, boxEdge = 0x8CFFFFFF.toInt(), size = 0.066f, wordsPerCue = 4),
+                Style("Brush", "HindColombo", textColor = WHITE, highlight = Highlight.NONE, motion = Motion.LETTERS, outline = 0f, shadow = true, size = 0.06f, wordsPerCue = 4, strongColor = rgb(0xFF8FC0), strongFont = "CCAnupama"),
+                Style("Ripple", "Yaldevi", textColor = rgb(0xF3FAFF), highlightColor = rgb(0x6FD3FF), highlight = Highlight.NONE, motion = Motion.LETTERS, outline = 0f, shadow = true, size = 0.08f, wordsPerCue = 4),
+                Style("Silver", "MottaTypeOne", textColor = WHITE, textColor2 = rgb(0x8E9BB0), highlight = Highlight.NONE, motion = Motion.POP, outline = 0.07f, outlineColor = rgb(0x1B2230), shadow = true, size = 0.09f, strongColor = WHITE, decor = Decor.SHINE),
+                Style("Jelly", "Sigiri", highlightColor = rgb(0xFFD23F), highlight = Highlight.COLOR, motion = Motion.JELLY, outline = 0.14f, outlineColor = rgb(0x5A1FB0), depth = 0.7f, size = 0.088f),
+                Style("Scraps", "Montserrat", textColor = rgb(0x1A1A1A), highlightColor = rgb(0xFFC928), highlight = Highlight.NONE, motion = Motion.WORDS, outline = 0f, size = 0.074f, decor = Decor.PAPER),
+                Style("Chat", "GoogleSans", textColor = WHITE, highlight = Highlight.NONE, motion = Motion.POP, outline = 0f, boxColor = rgb(0x1F7AFF), boxRound = 0.7f, size = 0.066f, wordsPerCue = 4, strongColor = rgb(0xFFF08A), decor = Decor.BUBBLE),
+                Style("Signal", "Montserrat", highlightColor = rgb(0x00E5FF), highlightColor2 = rgb(0xFF2E63), highlight = Highlight.NONE, motion = Motion.SIGNAL, outline = 0f, shadow = true, size = 0.088f, strongColor = WHITE),
+            ),
             "Moving" to listOf(
                 Style("Torch", "GemunuLibre", highlightColor = rgb(0xFF8A1F), highlight = Highlight.NONE, motion = Motion.SWEEP, outline = 0f, shadow = true, size = 0.094f, stack = true, leave = true),
                 Style("Araliya", "Sigiri", textColor = rgb(0x1E5B3A), highlightColor = rgb(0xC8371F), highlight = Highlight.NONE, motion = Motion.POP, outline = 0f, boxColor = rgb(0xFFF8E3), boxRound = 0.5f, size = 0.1f, wordsPerCue = 1, decor = Decor.FLOWER),

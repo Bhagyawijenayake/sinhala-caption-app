@@ -20,8 +20,8 @@ android {
         applicationId = "app.sinhalacaptions"
         minSdk = 29
         targetSdk = 36
-        versionCode = 13
-        versionName = "0.6.6"
+        versionCode = 14
+        versionName = "0.7"
         buildConfigField("String", "UPDATE_URL", "\"${property("updateUrl")}\"")
         buildConfigField("boolean", "SELF_UPDATE", "true")
         buildConfigField("String", "PRIVACY_URL", "\"${property("privacyUrl")}\"")

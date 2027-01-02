@@ -55,6 +55,15 @@ class Fonts(private val context: Context) {
         all.minOf { it.ascent } / 100 to all.maxOf { it.descent } / 100
     }
 
+    private val letters = ConcurrentHashMap<String, Float>()
+
+    /** How high a plain Sinhala letter is, for a text size of 1. */
+    fun letter(id: String): Float = letters.getOrPut(id) {
+        val box = android.graphics.Rect()
+        Paint().apply { textSize = 100f; typeface = typeface(id) }.getTextBounds("න", 0, 1, box)
+        (box.height() / 100f).coerceAtLeast(0.1f)
+    }
+
     /** Copies a font file into the app, after checking that it can show Sinhala. */
     fun add(uri: Uri): Font {
         val name = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {

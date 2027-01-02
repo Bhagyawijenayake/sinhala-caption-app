@@ -427,4 +427,16 @@ class CoreTest {
             assertEquals(0f, at.under(trailer), 0.005f)
         }
     }
+
+    @Test fun everyCaptionHasAKeyWordWhenTheLookNeedsOne() {
+        val words = listOf("අද", "ලස්සන", "video").map { Word(it, 0, 1, 0) }
+        assertTrue(Style().keyWords(words).none { it })
+        val look = Style(strongFont = "AbhayaLibre")
+        assertEquals(listOf(false, true, false), look.keyWords(words))
+        assertEquals(listOf(true, false, false), look.keyWords(words.mapIndexed { i, w -> w.copy(strong = i == 0) }))
+        for (one in Style.PRESETS + look) assertEquals(one, Style.fromJson(one.toJson()))
+        assertEquals(Style.PRESETS.size, Style.PRESETS.map { it.preset }.toSet().size)
+        // A style saved by an older version has no second font.
+        assertEquals("", Style.fromJson(Style().toJson().apply { remove("strongFont") }).strongFont)
+    }
 }

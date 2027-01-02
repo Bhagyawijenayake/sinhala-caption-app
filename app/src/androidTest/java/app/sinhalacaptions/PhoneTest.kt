@@ -113,14 +113,31 @@ class PhoneTest {
     /** The looks of the first group, moment by moment. */
     @Test fun drawsTheMovingLooks() {
         val times = listOf(60L, 180, 330, 620, 1090, 1250, 1450, 1930)
-        val looks = Style.GROUPS.first().second
+        for (group in listOf("Moving", "New")) {
+        val looks = Style.GROUPS.toMap().getValue(group)
         val b = Bitmap.createBitmap(times.size * 250, looks.size * 200, Bitmap.Config.ARGB_8888).apply { eraseColor(0xFF4A5A55.toInt()) }
         looks.forEachIndexed { r, look -> val painter = CaptionPainter(fonts); times.forEachIndexed { c, t ->
             val all = listOf("අද", "ලස්සන", "video", "එකක්").mapIndexed { i, w -> Word(w, i * 500L, i * 500L + 500, 0) }
             val cue = Words.at(Words.group(all, look.wordsPerCue), t)!!
             Canvas(b).apply { translate(c * 250f, r * 200f); clipRect(0, 0, 246, 196); painter.draw(this, cue, t, look.copy(size = look.size * 2.3f, position = 0.5f), 246, 196) }
         } }
-        save(b, "moving")
+        save(b, if (group == "Moving") "moving" else "new")
+        }
+    }
+
+    /** The new looks in the app itself, and a light switch between them on a project that has an older look. */
+    @Test fun showsTheNewLooks() {
+        val a = open()
+        val studio = a.studio
+        reset(studio)
+        ui { studio.openSample() }
+        waitFor("the sample is open") { studio.info != null && studio.cues.isNotEmpty() }
+        for (name in listOf("Magazine", "Glider")) {
+            ui { studio.restyle { it.withPreset(Style.PRESETS.first { s -> s.preset == name }) }; studio.player.pause(); studio.player.seekTo(4200) }
+            SystemClock.sleep(3000)
+            a.photo("7-$name")
+        }
+        ui { studio.leave() }
     }
 
     /** Long words, big text and captions dragged to a side must never be cut off, in any look and at any moment. */

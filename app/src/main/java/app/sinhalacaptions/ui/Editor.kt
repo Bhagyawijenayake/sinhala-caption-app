@@ -299,6 +299,9 @@ private fun TextTab(studio: Studio, style: Style) {
                 }
             }
         }
+        Group("Font of the key word") {
+            Choices(listOf("") + studio.fontList.map { it.id }, style.strongFont, { id -> studio.fontList.find { it.id == id }?.name ?: "Same" }) { id -> set { it.copy(strongFont = id) } }
+        }
         Group("Text colour") { Colours(style.textColor) { c -> set { it.copy(textColor = c) } } }
         Group("Second colour") {
             Row(Modifier.padding(horizontal = 20.dp), Arrangement.spacedBy(8.dp)) {
@@ -308,13 +311,17 @@ private fun TextTab(studio: Studio, style: Style) {
             AnimatedVisibility(style.textColor2 != 0) { Box(Modifier.padding(top = 12.dp)) { Colours(style.textColor2) { c -> set { it.copy(textColor2 = c) } } } }
         }
         Group("Spoken word") {
-            Choices(Highlight.entries, style.highlight, { listOf("Same", "Colour", "Marker", "Glow", "Grow", "Fill", "Underline", "Wait dim", "Flash", "Frame")[it.ordinal] }) { h -> set { it.copy(highlight = h) } }
-            AnimatedVisibility(style.highlight != Highlight.NONE && style.highlight != Highlight.DIM || style.motion >= Motion.SWEEP || style.decor == Decor.STARS || style.decor == Decor.RAYS) { Box(Modifier.padding(top = 12.dp)) { Colours(style.highlightColor) { c -> set { it.copy(highlightColor = c) } } } }
+            Choices(Highlight.entries, style.highlight, { listOf("Same", "Colour", "Marker", "Glow", "Grow", "Fill", "Underline", "Wait dim", "Flash", "Frame", "Glide")[it.ordinal] }) { h -> set { it.copy(highlight = h) } }
+            AnimatedVisibility(style.highlight != Highlight.NONE && style.highlight != Highlight.DIM || style.motion.coloured || style.decor in listOf(Decor.STARS, Decor.RAYS, Decor.CIRCLE, Decor.PEN)) { Box(Modifier.padding(top = 12.dp)) { Colours(style.highlightColor) { c -> set { it.copy(highlightColor = c) } } } }
         }
-        Group("Decoration") { Choices(Decor.entries, style.decor, { listOf("None", "Stars", "Araliya", "Rays")[it.ordinal] }) { d -> set { it.copy(decor = d) } } }
+        Group("Decoration") { Choices(Decor.entries, style.decor, { listOf("None", "Stars", "Araliya", "Rays", "Pen circle", "Highlighter", "Shine", "Paper", "Speech bubble")[it.ordinal] }) { d ->
+            // A speech bubble needs a box.
+            set { it.copy(decor = d, boxColor = if (d == Decor.BUBBLE && it.boxColor == 0) 0xFF1F7AFF.toInt() else it.boxColor) }
+            studio.replayCue()
+        } }
         Group("Rows") { SwitchLine("Every word on its own row", style.stack) { on -> set { it.copy(stack = on) } } }
         Group("Animation") {
-            Choices(listOf(Motion.WORDS) + (Motion.entries - Motion.WORDS), style.motion, { listOf("None", "Fade", "Pop", "Rise", "Bounce", "Type", "Neon", "Word pop", "Slam", "Blur", "Slide", "Light sweep", "Hot colour", "Drop", "Zoom")[it.ordinal] }) { m ->
+            Choices(listOf(Motion.WORDS) + (Motion.entries - Motion.WORDS), style.motion, { listOf("None", "Fade", "Pop", "Rise", "Bounce", "Type", "Neon", "Word pop", "Slam", "Blur", "Slide", "Light sweep", "Hot colour", "Drop", "Zoom", "Reveal", "Letters", "Jelly", "Signal")[it.ordinal] }) { m ->
                 set { it.copy(motion = m) }
                 // Play the current caption again, so the choice can be seen at once.
                 studio.replayCue()
